@@ -72,6 +72,35 @@ pub fn start() -> Result<()> {
     }
     bail!("后台启动失败，请检查本地配置或服务状态")
 }
+// The uninstaller uses the same guarded, version-checked restore operation
+// as the desktop. Never overwrite a script changed in another application.
+pub fn restore_for_removal() -> Result<()> {
+    let db: Value = storage::load("state.json")?;
+    if db["link"].is_null() {
+        return Ok(());
+    }
+    let running = send(&json!({"op":"ping"})).is_ok();
+    if !running {
+        start()?;
+    }
+    let result = (|| -> Result<()> {
+        let state = send(&json!({"op":"refresh"}))?;
+        if state["linked"] == true {
+            let op = if state["online"] == true {
+                "unlink"
+            } else {
+                "restoreOffline"
+            };
+            let updated = send(&json!({"op":op,"rev":state["rev"]}))?;
+            ensure!(updated["linked"] == false, "订阅仍在使用");
+        }
+        Ok(())
+    })();
+    if !running {
+        let _ = send(&json!({"op":"shutdown"}));
+    }
+    result
+}
 pub fn serve() -> Result<()> {
     let _lock = single("worker.lock")?;
     let mut engine = Engine::start()?;

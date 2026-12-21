@@ -322,6 +322,13 @@ function App() {
               尚未验证规则，请检查 Clash 是否处于规则模式。
             </div>
           ) : null}
+          {state.online && state.processOff && (
+            <div className="note">
+              Clash
+              已关闭进程识别，应用规则和限定应用的网站规则可能无法命中。请在
+              Clash 开启进程匹配。
+            </div>
+          )}
           {state.warnings.length > 0 && page !== "规则管理" && (
             <button className="note wide" onClick={() => navigate("规则管理")}>
               {state.warnings[0]} · 查看详情

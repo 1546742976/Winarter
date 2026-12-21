@@ -2,7 +2,8 @@ $serviceName = 'WinarterGuard'
 $root = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'WinarterGuard'
 $exe = Join-Path $root 'WinarterGuard.exe'
 $s = Get-CimInstance Win32_Service -Filter "Name='WinarterGuard'"
-if ($s -and !$s.PathName.StartsWith('"' + $exe + '" --guard S-1-')) { throw 'Unknown service' }
+if ($owner -notmatch '^S-1-[\d-]+$') {throw 'Invalid owner'}
+if ($s -and $s.PathName -ne ('"' + $exe + '" --guard ' + $owner)) { throw 'Unknown service or different owner' }
 if ($s) {
   Stop-Service -Name $serviceName -ErrorAction Stop
   & "$env:SystemRoot\System32\sc.exe" delete $serviceName | Out-Null

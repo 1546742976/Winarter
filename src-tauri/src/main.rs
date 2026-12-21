@@ -71,8 +71,19 @@ fn main() -> anyhow::Result<()> {
         {
             return broker::native()
         }
+        Some("--restore-for-uninstall") => return broker::restore_for_removal(),
+        #[cfg(windows)]
+        Some("--remove-guard") => return winarter::guard::setup(true),
+        Some("--stop-worker") => {
+            let _ = broker::call(&json!({"op":"shutdown"}));
+            return Ok(());
+        }
         Some("--cleanup") => {
             let _ = broker::call(&json!({"op":"shutdown"}));
+            #[cfg(debug_assertions)]
+            if std::env::var_os("WINARTER_TEST_ROOT").is_some() {
+                return Ok(());
+            }
             let _ = platform::register(false);
             let _ = platform::autostart(Some(false));
             return Ok(());

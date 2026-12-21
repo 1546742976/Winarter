@@ -3877,6 +3877,7 @@ dependencies = [
  "tiny_http",
  "url",
  "uuid",
+ "windows 0.61.3",
  "windows-service",
  "windows-sys 0.61.2",
  "winreg 0.55.0",

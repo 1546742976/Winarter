@@ -4,6 +4,42 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 pub const FIREFOX: &str = "winarter@winarter.local";
 pub const CHROME: &str = "chrome-extension://glflgjjfphjaeglhlcogcigiamipdnek/";
+
+// Keep private hosts, application paths and subscription names off the lock screen.
+pub fn notify_status(message: &'static str) {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("WINARTER_TEST_ROOT").is_some() {
+        return;
+    }
+    std::thread::spawn(move || {
+        #[cfg(windows)]
+        let _ = toast(message);
+        #[cfg(target_os = "linux")]
+        let _ = broker::hidden("notify-send")
+            .args(["Winarter", message])
+            .output();
+        #[cfg(target_os = "macos")]
+        let _ = broker::hidden("/usr/bin/osascript")
+            .args([
+                "-e",
+                &format!(r#"display notification "{message}" with title "Winarter""#),
+            ])
+            .output();
+    });
+}
+
+#[cfg(windows)]
+fn toast(message: &str) -> windows::core::Result<()> {
+    use windows::{
+        core::{h, HSTRING},
+        Data::Xml::Dom::XmlDocument,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+    };
+    let xml = XmlDocument::new()?;
+    xml.LoadXml(&HSTRING::from(format!(r#"<toast><visual><binding template="ToastGeneric"><text>Winarter</text><text>{message}</text></binding></visual></toast>"#)))?;
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(h!("io.winarter.desktop"))?;
+    notifier.Show(&ToastNotification::CreateToastNotification(&xml)?)
+}
 // AppImage mounts are temporary. External registrations need the stable path.
 fn launcher_path() -> Result<PathBuf> {
     #[cfg(target_os = "linux")]

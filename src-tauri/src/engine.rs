@@ -49,6 +49,9 @@ pub struct Engine {
     applied: bool,
     retry: Option<Instant>,
     conflicts: Value,
+    last_notice: Option<Instant>,
+    notice: u8,
+    process_off: bool,
 }
 fn runtime_stamp() -> Option<std::time::SystemTime> {
     storage::verge()
@@ -171,10 +174,9 @@ impl Engine {
     }
     fn update(&mut self, api: &Controller, full: bool) -> Result<()> {
         if full {
-            self.mode = api.get("/configs")?["mode"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
+            let config = api.get("/configs")?;
+            self.process_off = config["find-process-mode"] == "off";
+            self.mode = config["mode"].as_str().unwrap_or_default().to_string();
             self.version = api.get("/version")?["version"]
                 .as_str()
                 .unwrap_or_default()
@@ -263,7 +265,9 @@ impl Engine {
         Ok(())
     }
     pub fn tick(&mut self) {
-        if self.desktop.is_some_and(|t| t.elapsed().as_secs() > 12) {
+        if self.desktop.is_some_and(|t| t.elapsed().as_secs() > 12)
+            && crate::broker::single("desktop.lock").is_ok()
+        {
             self.close_ui()
         }
         self.tabs.retain(|_, (t, _)| t.elapsed().as_secs() < 15);
@@ -303,6 +307,29 @@ impl Engine {
             self.outage(),
             self.exiting,
         );
+        self.notify();
+    }
+    fn notify(&mut self) {
+        let (code, message) = if self.outage() {
+            (3, "无法确认 Clash 规则状态，请检查代理与断网保护。")
+        } else if self.db.link.is_some() && !self.alerts.is_empty() {
+            if self.alerts.iter().any(|w| w.ends_with(" REJECT")) {
+                (2, "代理和备用均不可用，已阻断受影响的规则。")
+            } else {
+                (1, "部分代理不可用，已切换到备用策略。")
+            }
+        } else {
+            self.notice = 0;
+            return;
+        };
+        if code != self.notice
+            && (code > self.notice && self.notice != 0
+                || self.last_notice.is_none_or(|n| n.elapsed().as_secs() > 45))
+        {
+            crate::platform::notify_status(message);
+            self.last_notice = Some(Instant::now());
+            self.notice = code;
+        }
     }
     fn outage(&self) -> bool {
         self.db.link.is_some() && (!self.online || !self.applied)
@@ -321,8 +348,22 @@ impl Engine {
             .collect();
         tabs.sort();
         tabs.dedup();
-        json!({"policy":self.db.policy,"rev":self.db.rev,"linked":self.db.link.is_some(),"online":self.online,"applied":self.applied,"mode":self.mode,"version":self.version,
- "targets":self.names,"warnings":self.alerts,"fault":self.fault,"guard":self.guard,"speed":self.speed,"totals":self.totals,"connections":self.conns.iter().take(1000).collect::<Vec<_>>(),"connectionCount":self.conns.len(),"history":self.history,"tabs":tabs,"browsers":self.tabs.len(),"conflicts":self.conflicts})
+        let suggestion = self
+            .names
+            .iter()
+            .find(|n| self.available.contains(*n))
+            .map(String::as_str)
+            .unwrap_or("");
+        json!({
+            "policy":self.db.policy, "rev":self.db.rev, "linked":self.db.link.is_some(),
+            "online":self.online, "applied":self.applied, "mode":self.mode, "version":self.version,
+            "targets":self.names, "suggestion":suggestion, "processOff":self.process_off,
+            "warnings":self.alerts, "fault":self.fault, "guard":self.guard,
+            "speed":self.speed, "totals":self.totals,
+            "connections":self.conns.iter().take(1000).collect::<Vec<_>>(),
+            "connectionCount":self.conns.len(), "history":self.history, "tabs":tabs,
+            "browsers":self.tabs.len(), "conflicts":self.conflicts
+        })
     }
     fn reconnect(&mut self, id: &str) -> Result<Value> {
         ensure!(self.applied, "请先将规则应用到 Clash");
@@ -396,6 +437,16 @@ impl Engine {
                 } else {
                     serde_json::from_value(req["policy"].clone())?
                 };
+                if op == "link" {
+                    ensure!(self.db.link.is_none(), "此订阅已接入");
+                    if let Some(target) = req["defaultProxy"].as_str().filter(|n| !n.is_empty()) {
+                        ensure!(
+                            self.names.iter().any(|n| n == target),
+                            "默认代理不存在，请重新选择"
+                        );
+                        policy.default_proxy = target.to_owned();
+                    }
+                }
                 policy.normalize()?;
                 if req["fix"] == true {
                     policy.fix()

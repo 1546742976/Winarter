@@ -10,3 +10,5 @@ src-tauri/extensions/
 .DS_Store
 .env*
 .screens/
+__pycache__/
+*.pyc

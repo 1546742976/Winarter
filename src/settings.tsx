@@ -29,6 +29,7 @@ export function Options({ guard }: { guard: boolean }) {
       useApp(),
     p = state.policy;
   const [proxy, setProxy] = useState(p.defaultProxy);
+  const chosenProxy = proxy.trim() || (state.online ? state.suggestion : "");
   const [code, setCode] = useState("");
   const [system, setSystem] = useState({
     autostart: false,
@@ -172,7 +173,14 @@ export function Options({ guard }: { guard: boolean }) {
           }
           description={
             state.online
-              ? "Mihomo " + state.version + " · " + state.mode + " 模式"
+              ? "Mihomo " +
+                state.version +
+                " · " +
+                state.mode +
+                " 模式" +
+                (state.mode.toLowerCase() === "rule"
+                  ? ""
+                  : "，请先切换到规则模式")
               : "请先打开 Clash Verge Rev 并选择订阅。优先通过本机管道连接，或开启带密钥的 127.0.0.1 控制接口。"
           }
         >
@@ -204,13 +212,21 @@ export function Options({ guard }: { guard: boolean }) {
           ) : (
             <button
               className="primary"
-              disabled={!state.online || proxy !== p.defaultProxy}
+              disabled={!state.online || state.mode.toLowerCase() !== "rule"}
               onClick={() =>
                 confirm(
                   "接入当前订阅？",
-                  "先备份当前订阅的扩展脚本，再添加 Winarter 规则并重新加载内核。原有规则继续保留。首次接入可能短暂影响网络。",
+                  (chosenProxy
+                    ? "默认代理将使用「" + chosenProxy + "」。"
+                    : "当前没有默认代理。") +
+                    "接入会备份订阅扩展脚本，添加 Winarter 规则并重新加载内核。原有规则继续保留，首次接入可能短暂影响网络。",
                   "备份并接入",
-                  () => change("link", {}, "已完成配置接入"),
+                  () =>
+                    change(
+                      "link",
+                      { defaultProxy: chosenProxy },
+                      "已完成配置接入",
+                    ),
                 )
               }
             >
@@ -224,7 +240,11 @@ export function Options({ guard }: { guard: boolean }) {
         >
           <input
             list="targets"
-            placeholder="输入或选择名称"
+            placeholder={
+              state.online && state.suggestion
+                ? "建议 · " + state.suggestion
+                : "输入或选择名称"
+            }
             value={proxy}
             onChange={(e) => setProxy(e.target.value)}
           />

@@ -45,6 +45,8 @@ export type State = {
   mode: string;
   version: string;
   targets: string[];
+  suggestion: string;
+  processOff: boolean;
   warnings: string[];
   fault: string;
   guard: string;
@@ -75,6 +77,8 @@ export const blank: State = {
   mode: "",
   version: "",
   targets: [],
+  suggestion: "",
+  processOff: false,
   warnings: [],
   fault: "",
   guard: "等待接入",

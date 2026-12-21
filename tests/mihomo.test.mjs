@@ -478,7 +478,33 @@ test(
           policy: { ...policy, appsFirst: true },
         });
         await check("github.com", "DIRECT");
-        state = await rpc("unlink", { rev: state.rev });
+        const uninstallRestore = () =>
+          execFileSync(
+            resolve(
+              "src-tauri/target/debug/winarter" +
+                (process.platform === "win32" ? ".exe" : ""),
+            ),
+            ["--restore-for-uninstall"],
+            {
+              env: { ...process.env, WINARTER_TEST_ROOT: home },
+              windowsHide: true,
+              timeout: 8000,
+              stdio: "pipe",
+            },
+          );
+        const beforeUninstall = readFileSync(script, "utf8");
+        writeFileSync(script, beforeUninstall + "\n// changed");
+        assert.throws(uninstallRestore);
+        assert.equal(
+          readFileSync(script, "utf8"),
+          beforeUninstall + "\n// changed",
+        );
+        writeFileSync(script, beforeUninstall);
+        uninstallRestore();
+        state = await rpc("state");
+        t.diagnostic(
+          "Uninstaller respected external edits and restored the unchanged subscription",
+        );
         assert.equal(readFileSync(script, "utf8"), original);
         assert.equal(state.linked, false);
         await check("docs.github.com", "PROXY");

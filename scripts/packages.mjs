@@ -14,6 +14,20 @@ import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 const cmd = process.argv[2];
 const version = JSON.parse(readFileSync("package.json", "utf8")).version;
+assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+assert.equal(lock.version, version);
+assert.equal(lock.packages[""].version, version);
+assert.equal(
+  readFileSync("src-tauri/Cargo.lock", "utf8").match(
+    /^name = "winarter"\r?\nversion = "([^"]+)"/m,
+  )?.[1],
+  version,
+);
+assert.ok(
+  readFileSync("RELEASE.md", "utf8").startsWith("## Winarter " + version + " "),
+  "Update RELEASE.md for this version",
+);
 assert.equal(
   JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")).version,
   version,
@@ -50,7 +64,9 @@ function verify(path, ext) {
   );
   console.log("validated", path, data.length);
 }
-if (cmd === "verify") {
+if (cmd === "version") {
+  console.log("v" + version);
+} else if (cmd === "verify") {
   for (const [os, formats] of Object.entries(targets))
     for (const ext of formats) verify(join("release", name(os, ext)), ext);
   assert.equal(
