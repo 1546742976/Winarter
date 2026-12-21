@@ -69,6 +69,12 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: '1'
       - name: Verify native packages
         run: node scripts/packages.mjs ${{ matrix.name }}
+      - name: Test Windows installation, guard lifecycle and removal
+        if: runner.os == 'Windows'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: pwsh
+        run: ./tests/windows_package.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}

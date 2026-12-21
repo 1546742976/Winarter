@@ -20,12 +20,14 @@ struct Endpoint {
     token: String,
 }
 pub fn hidden(exe: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut cmd = Command::new(exe);
+    let cmd = Command::new(exe);
     #[cfg(windows)]
-    {
+    let cmd = {
+        let mut cmd = cmd;
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
-    }
+        cmd
+    };
     cmd
 }
 pub fn single(name: &str) -> Result<fs::File> {

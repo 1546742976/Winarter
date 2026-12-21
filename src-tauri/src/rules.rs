@@ -30,7 +30,7 @@ pub struct Rule {
     #[serde(default)]
     pub disabled: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Policy {
     pub rules: Vec<Rule>,
@@ -91,6 +91,23 @@ pub fn safe(s: &str) -> bool {
 pub fn basename(s: &str) -> &str {
     s.rsplit(['\\', '/']).next().unwrap_or(s)
 }
+// A path such as "Program Files (x86)" is legal inside a logical AND.
+// Unbalanced parentheses could change the boundaries of the expression.
+fn valid_app(s: &str) -> bool {
+    if !safe(s) || s.contains(['*', '?']) {
+        return false;
+    }
+    let mut depth = 0;
+    for c in s.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ')' => return false,
+            _ => {}
+        }
+    }
+    depth == 0
+}
 fn app_covers(p: &str, v: &str) -> bool {
     p.is_empty()
         || (!v.is_empty() && (p.eq_ignore_ascii_case(v) || p.eq_ignore_ascii_case(basename(v))))
@@ -147,10 +164,7 @@ impl Policy {
                 "请指定应用或网站"
             );
             ensure!(
-                safe(&r.app)
-                    && !r.app.contains(['(', ')', '*', '?'])
-                    && safe(&r.target)
-                    && safe(&r.backup),
+                valid_app(&r.app) && safe(&r.target) && safe(&r.backup),
                 "应用路径含特殊符号或策略名称无效"
             );
             ensure!(
@@ -299,6 +313,16 @@ mod tests {
             "http://",
         ] {
             assert!(domain(s).is_err(), "{s}");
+        }
+    }
+    #[test]
+    fn program_files_paths() {
+        assert!(valid_app(r"C:\Program Files (x86)\Example\demo.exe"));
+        assert!(valid_app(
+            "/Applications/Sample (Beta).app/Contents/MacOS/Sample"
+        ));
+        for bad in ["demo,REJECT", "demo)(.exe", "demo(", "bad\nname", "*"] {
+            assert!(!valid_app(bad));
         }
     }
     #[test]

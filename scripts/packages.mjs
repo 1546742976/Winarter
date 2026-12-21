@@ -63,7 +63,9 @@ if (cmd === "verify") {
     "release",
     "bundle",
   );
-  const list = readdirSync(root, { recursive: true });
+  const list = readdirSync(root, { recursive: true }).filter((path) =>
+    path.includes(version),
+  );
   for (const ext of targets[cmd]) {
     const files = list.filter(
       (x) => x.endsWith("." + ext) && x.split(/[\\/]/).length === 2,
@@ -74,6 +76,11 @@ if (cmd === "verify") {
     verify(input, ext);
     if (ext === "dmg") {
       execFileSync("hdiutil", ["verify", input], { stdio: "inherit" });
+      execFileSync(
+        "codesign",
+        ["--verify", "--deep", "--strict", join(root, "macos", "Winarter.app")],
+        { stdio: "inherit" },
+      );
       execFileSync("lipo", [
         "-verify_arch",
         "x86_64",

@@ -4,6 +4,16 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 pub const FIREFOX: &str = "winarter@winarter.local";
 pub const CHROME: &str = "chrome-extension://glflgjjfphjaeglhlcogcigiamipdnek/";
+// AppImage mounts are temporary. External registrations need the stable path.
+fn launcher_path() -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
+        if path.is_absolute() && path.is_file() {
+            return Ok(path);
+        }
+    }
+    Ok(std::env::current_exe()?)
+}
 #[cfg(windows)]
 pub fn autostart(change: Option<bool>) -> Result<bool> {
     use winreg::{enums::*, RegKey};
@@ -28,14 +38,21 @@ pub fn autostart(change: Option<bool>) -> Result<bool> {
 }
 #[cfg(not(windows))]
 pub fn autostart(change: Option<bool>) -> Result<bool> {
-    let exe = std::env::current_exe()?;
-    let mut dir = dirs::config_dir().ok_or_else(|| anyhow::anyhow!("配置目录不存在"))?;
+    let exe = launcher_path()?;
+    #[cfg(target_os = "linux")]
+    let dir = dirs::config_dir().ok_or_else(|| anyhow::anyhow!("配置目录不存在"))?;
     #[cfg(target_os = "linux")]
     let (file, contents) = (
         dir.join("autostart/winarter.desktop"),
         format!(
             "[Desktop Entry]\nType=Application\nName=Winarter\nExec=\"{}\" --worker\n",
             exe.display()
+                .to_string()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('`', "\\`")
+                .replace('$', "\\$")
+                .replace('%', "%%")
         ),
     );
     #[cfg(target_os = "macos")]
@@ -62,7 +79,7 @@ pub fn autostart(change: Option<bool>) -> Result<bool> {
 }
 pub fn register(on: bool) -> Result<()> {
     let name = "io.winarter.bridge";
-    let c = json!({"name":name,"description":"Winarter browser bridge","path":std::env::current_exe()?,"type":"stdio","allowed_origins":[CHROME]});
+    let c = json!({"name":name,"description":"Winarter browser bridge","path":launcher_path()?,"type":"stdio","allowed_origins":[CHROME]});
     let mut f = c.clone();
     f.as_object_mut().unwrap().remove("allowed_origins");
     f["allowed_extensions"] = json!([FIREFOX]);
@@ -108,12 +125,17 @@ pub fn register(on: bool) -> Result<()> {
             ".config/microsoft-edge/NativeMessagingHosts",
             ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts",
             ".config/vivaldi/NativeMessagingHosts",
+            ".config/opera/NativeMessagingHosts",
             ".mozilla/native-messaging-hosts",
         ];
         #[cfg(target_os = "macos")]
         let dirs = [
             "Library/Application Support/Google/Chrome/NativeMessagingHosts",
             "Library/Application Support/Microsoft Edge/NativeMessagingHosts",
+            "Library/Application Support/Chromium/NativeMessagingHosts",
+            "Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts",
+            "Library/Application Support/Vivaldi/NativeMessagingHosts",
+            "Library/Application Support/com.operasoftware.Opera/NativeMessagingHosts",
             "Library/Application Support/Mozilla/NativeMessagingHosts",
         ];
         for folder in dirs {
@@ -241,7 +263,7 @@ pub fn desktop(req: Value, resource: PathBuf) -> Result<Value> {
             Ok(Value::Null)
         }
         "state" | "refresh" | "clearHistory" | "apps" | "reconnect" | "preview" | "save"
-        | "link" | "unlink" | "test" => broker::call(&req),
+        | "link" | "unlink" | "restoreOffline" | "test" => broker::call(&req),
         _ => bail!("操作不支持"),
     }
 }

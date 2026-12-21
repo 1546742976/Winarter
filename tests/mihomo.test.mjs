@@ -26,7 +26,7 @@ const core =
   );
 const cli = resolve(
   process.env.WINARTER_CLI ||
-    "src-tauri/target/debug/winarter-rules" +
+    "src-tauri/target/debug/examples/winarter-rules" +
       (process.platform === "win32" ? ".exe" : ""),
 );
 const host = "127.0.0.1";
@@ -57,6 +57,13 @@ const policy = {
     rule("4", "", "pass.test", "follow"),
     rule("5", basename(process.execPath), "scoped.test", "proxy"),
     rule("6", "not-a-real-app.exe", "other.test", "proxy"),
+    rule("7", process.execPath, "path.test", "proxy"),
+    rule(
+      "8",
+      "C:\\Program Files (x86)\\Example\\app.exe",
+      "path.test",
+      "direct",
+    ),
   ],
 };
 test(
@@ -68,7 +75,14 @@ test(
   async (t) => {
     assert.ok(existsSync(cli), "Build winarter-rules first");
     const home = mkdtempSync(join(tmpdir(), "winarter-test-"));
-    const direct = createServer((_, res) => res.end("DIRECT"));
+    const direct = createServer((req, res) => {
+      if (req.url === "/hold") {
+        res.writeHead(200);
+        res.write("waiting");
+        return;
+      }
+      res.end("DIRECT");
+    });
     const relay = createServer((_, res) => res.end("PROXY"));
     relay.on("connect", (_, socket, head) => {
       socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -92,6 +106,7 @@ test(
       "pass.test",
       "scoped.test",
       "other.test",
+      "path.test",
     ];
     let child,
       log = "";
@@ -187,7 +202,16 @@ test(
       for (let [i, d] of names.entries())
         await check(
           d,
-          ["PROXY", "DIRECT", "PROXY", "DIRECT", "PROXY", "PROXY", "DIRECT"][i],
+          [
+            "PROXY",
+            "DIRECT",
+            "PROXY",
+            "DIRECT",
+            "PROXY",
+            "PROXY",
+            "DIRECT",
+            "PROXY",
+          ][i],
         );
       let changed = merge({ ...policy, appsFirst: true });
       let response = await call("/configs?force=true", {
@@ -223,6 +247,9 @@ test(
           ],
         }),
       );
+      if (process.platform === "win32" && !process.env.TEST_HTTP)
+        base["external-controller-pipe"] =
+          "\\\\.\\pipe\\verge-mihomo-sidecar-release-" + randomUUID();
       writeFileSync(runtime, JSON.stringify(base));
       await start(base);
       const worker = spawn(
@@ -269,6 +296,88 @@ test(
         assert.ok(state.applied, state.fault);
         await check("github.com", "PROXY");
         await check("docs.github.com", "DIRECT");
+        const ext = (kind, extra = {}) =>
+          rpc("extension", {
+            kind,
+            browser: "chrome:fixture",
+            domain: "github.com",
+            ...extra,
+          });
+        function native(message) {
+          const b = Buffer.from(JSON.stringify(message)),
+            l = Buffer.alloc(4);
+          l.writeUInt32LE(b.length);
+          const out = execFileSync(
+            resolve(
+              "src-tauri/target/debug/winarter" +
+                (process.platform === "win32" ? ".exe" : ""),
+            ),
+            ["chrome-extension://glflgjjfphjaeglhlcogcigiamipdnek/"],
+            {
+              input: Buffer.concat([l, b]),
+              windowsHide: true,
+              env: { ...process.env, WINARTER_TEST_ROOT: home },
+              timeout: 5000,
+            },
+          );
+          assert.equal(out.readUInt32LE(), out.length - 4);
+          return JSON.parse(out.subarray(4));
+        }
+        const nativeReply = native({
+          kind: "get",
+          browser: "chrome:test",
+          domain: "docs.github.com",
+        });
+        assert.equal(nativeReply.rule.action, "direct");
+        const hold = (domain) =>
+          new Promise((ok, fail) => {
+            const authority = domain + ":" + target;
+            const req = request(
+              {
+                host,
+                port,
+                path: "http://" + authority + "/hold",
+                headers: { Host: authority },
+                agent: false,
+              },
+              (res) => {
+                res.resume();
+                ok(res);
+              },
+            );
+            req.setTimeout(15000, () => req.destroy());
+            req.on("error", fail);
+            req.end();
+          });
+        const stream = await hold("docs.github.com");
+        const unrelated = await hold("other.test");
+        try {
+          const before = await ext("get");
+          assert.equal(before.rule.action, "proxy");
+          await rpc("quitUi");
+          await ext("set", {
+            rule: { ...before.rule, action: "direct" },
+            rev: before.rev,
+          });
+          await check("github.com", "DIRECT");
+          state = await rpc("state");
+          await ext("set", { rule: before.rule, rev: state.rev });
+          await check("github.com", "PROXY");
+          await ext("sync", {
+            tabs: ["https://github.com/secret", "docs.github.com"],
+          });
+          state = await rpc("state");
+          assert.deepEqual(state.tabs, ["docs.github.com", "github.com"]);
+          assert.equal(stream.destroyed, false);
+          const closed = await rpc("reconnect", { id: "3" });
+          assert.equal(closed.closed, 1);
+          await wait(100);
+          assert.equal(stream.destroyed, true);
+          assert.equal(unrelated.destroyed, false);
+        } finally {
+          stream.destroy();
+          unrelated.destroy();
+        }
         const injected = readFileSync(script, "utf8");
         const regenerate = (input) =>
           runInNewContext(
@@ -323,6 +432,35 @@ test(
         assert.equal(readFileSync(script, "utf8"), original);
         assert.equal(state.linked, false);
         await check("docs.github.com", "PROXY");
+        state = await rpc("link", { rev: state.rev });
+        assert.equal(state.applied, true, state.fault);
+        await check("docs.github.com", "DIRECT");
+        const managed = readFileSync(script, "utf8");
+        await stop();
+        state = await rpc("refresh");
+        assert.equal(state.online, false);
+        assert.equal((await ext("sync")).protect, true);
+        state = await rpc("save", {
+          rev: state.rev,
+          policy: { ...state.policy, history: true, protect: false },
+        });
+        assert.equal(state.policy.protect, false);
+        assert.equal((await ext("sync")).protect, false);
+        state = await rpc("save", {
+          rev: state.rev,
+          policy: { ...state.policy, history: false },
+        });
+        assert.equal(readFileSync(script, "utf8"), managed);
+        assert.deepEqual(
+          JSON.parse(readFileSync(join(dataDir, "history.json"), "utf8")),
+          [],
+        );
+        state = await rpc("restoreOffline", { rev: state.rev });
+        assert.equal(readFileSync(script, "utf8"), original);
+        assert.equal(state.linked, false);
+        t.diagnostic(
+          "Offline: reattach, outage signal, disable protection, clear history and restore passed",
+        );
         await rpc("shutdown");
         t.diagnostic(
           "Worker: attach, regenerate subscription, missing node, protect external edits, restore and unlink passed",

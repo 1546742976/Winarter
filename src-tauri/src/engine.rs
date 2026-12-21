@@ -47,6 +47,7 @@ pub struct Engine {
     applied: bool,
     retry: Option<Instant>,
     lost_count: u32,
+    conflicts: Value,
 }
 fn number(v: &Value) -> u64 {
     v.as_u64().unwrap_or(0)
@@ -74,19 +75,28 @@ impl Engine {
             .err()
             .map(|e| e.to_string())
             .unwrap_or_default();
+        let conflicts = db.policy.conflicts();
         Ok(Self {
             db,
+            conflicts,
             history,
             fault,
             ..Self::default()
         })
     }
+    fn preferences_only(&self, p: &Policy) -> bool {
+        let mut old = self.db.policy.clone();
+        old.history = p.history;
+        old.protect = p.protect;
+        p != &self.db.policy && *p == old
+    }
     fn save_policy(&mut self, mut p: Policy, linked: bool) -> Result<()> {
         p.normalize()?;
+        let preferences_only = linked == self.db.link.is_some() && self.preferences_only(&p);
         let mut next = self.db.clone();
         next.policy = p;
         next.rev += 1;
-        if linked || self.db.link.is_some() {
+        if !preferences_only && (linked || self.db.link.is_some()) {
             let mut staged = next.clone();
             let previous = if self.applied {
                 Some(self.db.lines.as_slice())
@@ -111,6 +121,9 @@ impl Engine {
             storage::save("state.json", &next)?;
         }
         let history_changed = self.db.policy.history != next.policy.history;
+        if !preferences_only {
+            self.conflicts = next.policy.conflicts();
+        }
         self.db = next;
         self.fault.clear();
         self.retry = None;
@@ -257,7 +270,7 @@ impl Engine {
         tabs.sort();
         tabs.dedup();
         json!({"policy":self.db.policy,"rev":self.db.rev,"linked":self.db.link.is_some(),"online":self.online,"applied":self.applied,"mode":self.mode,"version":self.version,
- "targets":self.names,"warnings":self.alerts,"fault":self.fault,"guard":self.guard,"speed":self.speed,"totals":self.totals,"connections":self.conns.iter().take(1000).collect::<Vec<_>>(),"connectionCount":self.conns.len(),"history":self.history,"tabs":tabs,"browsers":self.tabs.len(),"conflicts":self.db.policy.conflicts()})
+ "targets":self.names,"warnings":self.alerts,"fault":self.fault,"guard":self.guard,"speed":self.speed,"totals":self.totals,"connections":self.conns.iter().take(1000).collect::<Vec<_>>(),"connectionCount":self.conns.len(),"history":self.history,"tabs":tabs,"browsers":self.tabs.len(),"conflicts":self.conflicts})
     }
     fn reconnect(&mut self, id: &str) -> Result<Value> {
         ensure!(self.applied, "请先将规则应用到 Clash");
@@ -304,6 +317,22 @@ impl Engine {
             }
             "export" => return Ok(json!(self.db.policy.export()?)),
             "reconnect" => return self.reconnect(req["id"].as_str().unwrap_or_default()),
+            "restoreOffline" => {
+                ensure!(
+                    req["rev"].as_u64() == Some(self.db.rev),
+                    "规则已变化，请刷新"
+                );
+                ensure!(!self.online, "内核已恢复，请使用正常解除接入");
+                let mut next = self.db.clone();
+                next.link = None;
+                next.lines.clear();
+                next.rev += 1;
+                verge::detach_offline(&self.db.link, || storage::save("state.json", &next))?;
+                self.db = next;
+                self.applied = false;
+                self.alerts.clear();
+                self.tick();
+            }
             "preview" | "save" | "link" | "unlink" => {
                 ensure!(
                     req["rev"].is_u64() && rev == self.db.rev,
@@ -318,9 +347,15 @@ impl Engine {
                 if req["fix"] == true {
                     policy.fix()
                 }
-                let conflicts = policy.conflicts();
+                let conflicts = if self.preferences_only(&policy) {
+                    json!([])
+                } else {
+                    policy.conflicts()
+                };
                 if op == "preview" {
-                    return Ok(json!({"policy":policy,"conflicts":conflicts}));
+                    return Ok(
+                        json!({"policy":policy,"conflicts":conflicts,"preferences":self.preferences_only(&policy)}),
+                    );
                 }
                 if op == "save" && req["ignore"] != true && conflicts != json!([]) {
                     bail!("规则冲突，请先检查顺序")

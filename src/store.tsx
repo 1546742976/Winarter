@@ -26,7 +26,7 @@ export const pages = [
   "设置",
 ] as const;
 export type Page = (typeof pages)[number];
-type Preview = { policy: Policy; conflicts: Conflict[] };
+type Preview = { policy: Policy; conflicts: Conflict[]; preferences: boolean };
 export type Prompt = {
   title: string;
   body: ReactNode;
@@ -132,6 +132,14 @@ function useController() {
       const s = await rpc<State>(op, { rev: state.rev, ...fields });
       setState(s);
       tell(msg);
+      if (op === "link" && s.policy.protect && s.guard === "未安装保护服务") {
+        confirm(
+          "已接入，系统保护还未安装",
+          "要在 Clash 停止时保护指定应用，请在安全保护页安装 Windows 服务。安装时需要管理员授权。",
+          "前往安全保护",
+          () => navigate("安全保护"),
+        );
+      }
     });
   }
   function save(policy: Policy, fix = false, rev = state.rev) {
@@ -142,11 +150,13 @@ function useController() {
         setState(s);
         setEditor(null);
         tell(
-          s.applied
-            ? "规则已加载 · 新连接按新规则分流"
-            : s.linked
-              ? "规则已保存，请检查内核状态"
-              : "已保存到本地 · 在设置中接入 Clash 后生效",
+          preview.preferences
+            ? "偏好设置已更新"
+            : s.applied
+              ? "规则已加载 · 新连接按新规则分流"
+              : s.linked
+                ? "规则已保存，请检查内核状态"
+                : "已保存到本地 · 在设置中接入 Clash 后生效",
         );
       };
       if (preview.conflicts.length) {

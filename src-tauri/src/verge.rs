@@ -242,6 +242,66 @@ pub struct Applied {
     pub warnings: Vec<String>,
     pub lines: Vec<String>,
 }
+// Verge rebuilds its generated YAML on activation. Until then an old entry
+// can remain there even after we restored the script and live config.
+fn snapshot(profile: &Profile, original: &str, cfg: &Value) -> Result<()> {
+    storage::save(
+        "script-backup.json",
+        &json!({
+            "profile": profile.id, "file": profile.file, "original": original,
+            "retired": cfg["sub-rules"][KEY]
+        }),
+    )
+}
+fn known_entry(profile: &Profile, original: &str, cfg: &Value) -> bool {
+    let Ok(backup) = storage::load::<Value>("script-backup.json") else {
+        return false;
+    };
+    backup["profile"] == profile.id
+        && backup["file"] == profile.file
+        && backup["original"] == original
+        && backup["retired"].is_array()
+        && backup["retired"] == cfg["sub-rules"][KEY]
+        && cfg["rules"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|s| s == ENTRY))
+}
+// An offline restore may only undo a byte-for-byte match to our installation.
+// We cannot verify an offline core, so the UI explicitly asks for reactivation.
+pub fn detach_offline(old: &Option<Link>, commit: impl FnOnce() -> Result<()>) -> Result<()> {
+    recover(old)?;
+    let link = old.as_ref().context("尚未接入")?;
+    let profile = current()?;
+    ensure!(
+        link.file == profile.file && link.profile == profile.id,
+        "请切回原订阅"
+    );
+    ensure!(
+        fs::read_to_string(&profile.path)? == link.installed,
+        "扩展脚本已在外部修改，无法自动还原"
+    );
+    snapshot(&profile, &link.original, &runtime().unwrap_or_default())?;
+    storage::save(
+        "pending.json",
+        &Pending {
+            before: link.installed.clone(),
+            after: link.original.clone(),
+            profile: profile.id.clone(),
+            file: profile.file.clone(),
+        },
+    )?;
+    ensure!(
+        fs::read_to_string(&profile.path)? == link.installed && current()?.id == profile.id,
+        "订阅刚刚发生变动，已取消"
+    );
+    storage::write(&profile.path, link.original.as_bytes())?;
+    if let Err(e) = commit() {
+        recover(old)?;
+        return Err(e);
+    }
+    let _ = storage::save("pending.json", &Value::Null);
+    Ok(())
+}
 pub fn apply(
     old: &Option<Link>,
     policy: Option<&Policy>,
@@ -304,18 +364,19 @@ pub fn apply(
         warnings,
         lines,
     };
+    let retired = old.is_none() && known_entry(&profile, original, &base);
     let mut rollback = base.clone();
-    strip(&mut base, old.is_some())?;
+    strip(&mut base, old.is_some() || retired)?;
+    if retired && matches_live(&api, &[])? {
+        rollback = base.clone();
+    }
     if let Some(prev) = previous {
         rollback = inject(&base, prev)?
     }
     let proposed = inject(&base, &done.lines)?;
     // Save only the user's extension script. Do not duplicate proxy credentials or subscription URLs.
-    if old.is_none() {
-        storage::save(
-            "script-backup.json",
-            &json!({"profile":profile.id,"file":profile.file,"original":before}),
-        )?
+    if old.is_none() || policy.is_none() {
+        snapshot(&profile, original, &runtime()?)?
     }
     storage::save(
         "pending.json",

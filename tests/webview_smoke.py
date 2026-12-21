@@ -1,0 +1,82 @@
+"""Exercise the embedded Tauri frontend, real WebView2, IPC and isolated worker.
+Build a debug, custom-protocol executable with tests/webview.json first.
+"""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.request
+
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+EXE = ROOT / 'src-tauri/target/debug/winarter.exe'
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def smoke(tmp):
+    home = Path(tmp)
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        endpoint = '127.0.0.1:' + str(sock.getsockname()[1])
+    env = dict(os.environ, WINARTER_TEST_ROOT=tmp,
+               WEBVIEW2_USER_DATA_FOLDER=str(home / 'WebView'),
+               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-address=127.0.0.1 --remote-debugging-port='
+               + endpoint.split(':')[1] + ' --disable-background-networking --no-first-run')
+    proc = subprocess.Popen([EXE], env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        with sync_playwright() as p:
+            for _ in range(160):
+                assert proc.poll() is None, 'Tauri startup failed'
+                try:
+                    with OPENER.open('http://' + endpoint + '/json/list', timeout=.3) as res:
+                        if any(t.get('url', '').startswith(('http://tauri.localhost', 'https://tauri.localhost'))
+                               for t in json.load(res)):
+                            break
+                except OSError:
+                    pass
+                time.sleep(.1)
+            else:
+                raise RuntimeError("Embedded page did not start")
+            browser = p.chromium.connect_over_cdp('http://' + endpoint, timeout=8000)
+            page = browser.contexts[0].pages[0]
+            page.set_default_timeout(7000)
+            expect(page.get_by_text("本地编辑模式", exact=False)).to_be_attached()
+            assert page.evaluate('document.title') == 'Winarter'
+            details = page.evaluate("window.__TAURI_INTERNALS__.invoke('rpc',{req:{op:'options'}})")
+            assert details['platform'] == 'windows' and not details['verge']
+            page.locator('nav').get_by_role('button', name='网站管理').click()
+            page.get_by_role('button', name='添加网站').first.click()
+            page.get_by_placeholder('github.com').fill('https://example.org/private-path?x=1')
+            page.get_by_role('button', name='保存到本地').click()
+            expect(page.get_by_role('dialog')).to_have_count(0)
+            raw = (home / 'data/state.json').read_text(encoding='utf-8')
+            assert 'private-path' not in raw
+            assert json.loads(raw)['policy']['rules'][0]['domain'] == 'example.org'
+            print('WebView2 → Tauri IPC → Rust worker → domain persisted')
+            page.evaluate("void window.__TAURI_INTERNALS__.invoke('window_action',{action:'shutdown'})")
+            proc.wait(8)
+            assert proc.returncode == 0
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(5)
+        service = home / 'data/service.json'
+        if service.exists():
+            ep = json.loads(service.read_text(encoding='utf-8'))
+            req = urllib.request.Request('http://127.0.0.1:' + str(ep['port']) + '/rpc', data=b'{"op":"shutdown"}',
+                                         headers={'Authorization': 'Bearer ' + ep['token']})
+            try:
+                OPENER.open(req, timeout=3).close()
+            except OSError:
+                pass
+        time.sleep(.5)
+
+
+if __name__ == '__main__':
+    assert os.name == 'nt' and EXE.is_file()
+    with tempfile.TemporaryDirectory(prefix='winarter-qa-', ignore_cleanup_errors=True) as temp:
+        smoke(temp)

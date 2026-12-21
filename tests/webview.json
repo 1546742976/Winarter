@@ -1,0 +1,14 @@
+{
+  "identifier": "io.winarter.smoke",
+  "app": {
+    "windows": [
+      {
+        "title": "Winarter QA",
+        "width": 1220,
+        "height": 800,
+        "visible": false,
+        "decorations": false
+      }
+    ]
+  }
+}

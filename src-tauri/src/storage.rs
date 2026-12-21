@@ -45,7 +45,7 @@ pub fn load<T: DeserializeOwned + Default>(name: &str) -> Result<T> {
     if !p.try_exists()? {
         return Ok(T::default());
     }
-    Ok(serde_json::from_slice(&fs::read(p)?).context("本地数据格式损坏，已停止写入")?)
+    serde_json::from_slice(&fs::read(p)?).context("本地数据格式损坏，已停止写入")
 }
 pub fn yaml(file: &Path) -> Result<serde_json::Value> {
     ensure!(file.metadata()?.len() < 64 * 1024 * 1024, "配置文件过大");

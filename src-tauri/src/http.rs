@@ -81,7 +81,7 @@ pub fn request(
     if body.is_empty() {
         return Ok(json!({}));
     }
-    Ok(serde_json::from_slice(body).context("控制接口响应无效")?)
+    serde_json::from_slice(body).context("控制接口响应无效")
 }
 #[derive(Clone)]
 pub struct Controller {

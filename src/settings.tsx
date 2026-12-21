@@ -178,12 +178,24 @@ export function Options({ guard }: { guard: boolean }) {
           {state.linked ? (
             <button
               onClick={() =>
-                confirm(
-                  "解除接入？",
-                  "恢复接入前的订阅脚本和原有规则。保留本地规则库。",
-                  "恢复并解除",
-                  () => change("unlink", {}, "已恢复原有配置"),
-                )
+                state.online
+                  ? confirm(
+                      "解除接入？",
+                      "恢复接入前的订阅脚本和原有规则。保留本地规则库。",
+                      "恢复并解除",
+                      () => change("unlink", {}, "已恢复原有配置"),
+                    )
+                  : confirm(
+                      "离线恢复订阅脚本？",
+                      "这会解除保护，并恢复接入前的脚本。当前内核状态无法核实，请在下次启动 Verge 后重新激活订阅。",
+                      "离线恢复",
+                      () =>
+                        change(
+                          "restoreOffline",
+                          {},
+                          "脚本已恢复，请在 Verge 中重新激活订阅",
+                        ),
+                    )
               }
             >
               解除接入
