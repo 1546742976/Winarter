@@ -17,6 +17,7 @@ export type Policy = {
   lastResort: Action;
   protect: boolean;
   history: boolean;
+  historyPaused: boolean;
 };
 export type AppInfo = {
   name: string;
@@ -65,6 +66,7 @@ export const blank: State = {
     lastResort: "block",
     protect: true,
     history: false,
+    historyPaused: false,
   },
   rev: 0,
   linked: false,

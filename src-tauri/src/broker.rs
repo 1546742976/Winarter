@@ -136,7 +136,9 @@ pub fn serve() -> Result<()> {
             ),
         );
     }
-    let _ = fs::remove_file(storage::home()?.join("service.json"));
+    // A normal stop releases browser protection. An unexpected crash must
+    // not silently clear active site blocks just because the port is gone.
+    storage::save("service.json", &Endpoint::default())?;
     Ok(())
 }
 pub fn native() -> Result<()> {
@@ -162,7 +164,14 @@ pub fn native() -> Result<()> {
             }
             json!({"ok":true})
         } else {
-            send(&data).unwrap_or_else(|e| json!({"error":e.to_string()}))
+            send(&data).unwrap_or_else(|e| {
+                if data["kind"] == "sync"
+                    && matches!(storage::load::<Option<Endpoint>>("service.json"),Ok(Some(ep)) if ep.port == 0 && ep.token.is_empty()) {
+                    json!({"exit":true,"protect":false,"rules":[]})
+                } else {
+                    json!({"error":e.to_string()})
+                }
+            })
         };
         let mut msg = serde_json::to_vec(&reply)?;
         if msg.len() > 990_000 {
@@ -171,6 +180,9 @@ pub fn native() -> Result<()> {
         output.write_all(&(msg.len() as u32).to_le_bytes())?;
         output.write_all(&msg)?;
         output.flush()?;
+        if reply["exit"] == true {
+            break;
+        }
     }
     Ok(())
 }

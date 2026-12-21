@@ -62,6 +62,26 @@ pub fn matches(r: &Rule, c: &Value) -> bool {
 fn same_site(a: &Rule, b: &Rule) -> bool {
     a.domain == b.domain && a.app.eq_ignore_ascii_case(&b.app) && a.exact == b.exact
 }
+fn for_browser(rule: &Rule, exe: &str) -> bool {
+    rule.app.is_empty() || basename(&rule.app).eq_ignore_ascii_case(exe)
+}
+fn browser_rules(policy: &Policy, exe: &str) -> Vec<Value> {
+    // Only website filters belong in the browser. A matching process-only
+    // rule stops traversal exactly where it stops in the core.
+    policy
+        .rules
+        .iter()
+        .filter(|r| !r.disabled && for_browser(r, exe))
+        .take_while(|r| !r.domain.is_empty())
+        .map(|r| {
+            json!({
+                "domain": r.domain,
+                "exact": r.exact,
+                "block": matches!(r.action, Action::Proxy | Action::Named | Action::Block)
+            })
+        })
+        .collect()
+}
 impl Engine {
     pub fn start() -> Result<Self> {
         let mut db: Db = storage::load("state.json")?;
@@ -87,6 +107,7 @@ impl Engine {
     fn preferences_only(&self, p: &Policy) -> bool {
         let mut old = self.db.policy.clone();
         old.history = p.history;
+        old.history_paused = p.history_paused;
         old.protect = p.protect;
         p != &self.db.policy && *p == old
     }
@@ -189,7 +210,7 @@ impl Engine {
         }
         self.last = Some(now);
         self.totals = totals;
-        if self.db.policy.history || self.desktop.is_some() {
+        if !self.db.policy.history_paused && (self.db.policy.history || self.desktop.is_some()) {
             let mut changed = false;
             for c in &self.conns {
                 if let Some(h) = c["host"].as_str().filter(|s| !s.is_empty()) {
@@ -404,7 +425,19 @@ impl Engine {
             .chars()
             .take(80)
             .collect::<String>();
-        let exe = match browser.split(':').next().unwrap_or("") {
+        let name = browser.split(':').next().unwrap_or("");
+        #[cfg(target_os = "macos")]
+        let exe = match name {
+            "firefox" => "firefox",
+            "edge" => "Microsoft Edge",
+            "opera" => "Opera",
+            "brave" => "Brave Browser",
+            "vivaldi" => "Vivaldi",
+            "safari" => "Safari",
+            _ => "Google Chrome",
+        };
+        #[cfg(not(target_os = "macos"))]
+        let exe = match name {
             "firefox" => "firefox.exe",
             "edge" => "msedge.exe",
             "opera" => "opera.exe",
@@ -413,7 +446,7 @@ impl Engine {
             "safari" => "Safari",
             _ => "chrome.exe",
         };
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         let exe = exe.trim_end_matches(".exe");
         let p = &self.db.policy;
         let site = domain(req["domain"].as_str().unwrap_or_default())?;
@@ -428,10 +461,13 @@ impl Engine {
                         .collect();
                     self.tabs.insert(browser, (Instant::now(), v));
                 }
-                let rules:Vec<_>=p.rules.iter().filter(|r|!r.disabled&&!r.domain.is_empty()&&(r.app.is_empty()||basename(&r.app).eq_ignore_ascii_case(exe))).map(|r|json!({"domain":r.domain,"exact":r.exact,"block":matches!(r.action,Action::Proxy|Action::Named|Action::Block)})).collect();
-                return Ok(
-                    json!({"protect":self.outage()&&p.protect,"rules":rules,"exit":self.exiting}),
-                );
+                let protect = self.outage() && p.protect;
+                let rules = if protect {
+                    browser_rules(p, exe)
+                } else {
+                    vec![]
+                };
+                return Ok(json!({"protect":protect,"rules":rules,"exit":self.exiting}));
             }
             "get" => {}
             "set" | "remove" => {
@@ -446,22 +482,32 @@ impl Engine {
                 ensure!(!site.is_empty(), "无法识别网站");
                 let mut rule: Rule = serde_json::from_value(req["rule"].clone())?;
                 ensure!(
-                    rule.domain == site
-                        && (rule.app.is_empty()
-                            || rule.app == exe
-                            || self.db.policy.rules.iter().any(|x| x.app == rule.app)),
+                    rule.domain == site && for_browser(&rule, exe),
                     "网站或应用不匹配"
                 );
                 ensure!(rule.action != Action::Block, "不支持的操作");
                 let mut next = self.db.policy.clone();
-                if let Some(i) = next.rules.iter().position(|x| same_site(x, &rule)) {
+                let selected = next
+                    .rules
+                    .iter()
+                    .position(|x| x.id == rule.id && x.domain == site && for_browser(x, exe));
+                ensure!(
+                    rule.app.is_empty()
+                        || rule.app == exe
+                        || selected.is_some_and(|i| next.rules[i].app == rule.app),
+                    "不能指定其他程序路径"
+                );
+                let index =
+                    selected.or_else(|| next.rules.iter().position(|x| same_site(x, &rule)));
+                if let Some(i) = index {
                     rule.id = next.rules[i].id.clone();
                     if kind == "remove" {
                         next.rules.remove(i);
                     } else {
                         next.rules[i] = rule
                     }
-                } else if kind == "set" {
+                } else {
+                    ensure!(kind == "set", "当前网站没有单独的规则");
                     rule.id = Uuid::new_v4().to_string();
                     next.rules.insert(0, rule)
                 }
@@ -476,7 +522,14 @@ impl Engine {
             _ => bail!("未知扩展请求"),
         }
         ensure!(!site.is_empty(), "仅支持网站页面");
-        let matching = self.db.policy.rules.iter().find(|r| r.matches(exe, &site));
+        let applies = |r: &&Rule| for_browser(r, exe) && r.matches(&r.app, &site);
+        let matching = self.db.policy.rules.iter().find(applies);
+        let editable = self
+            .db
+            .policy
+            .rules
+            .iter()
+            .find(|r| r.domain == site && applies(r));
         let actual: Vec<_> = self
             .conns
             .iter()
@@ -488,7 +541,7 @@ impl Engine {
             .take(5)
             .collect();
         Ok(
-            json!({"applied":self.applied,"rev":self.db.rev,"site":site,"exe":exe,"rule":matching,"targets":self.names,"actual":actual,"defaultProxy":self.db.policy.default_proxy,"warnings":self.alerts.len()}),
+            json!({"applied":self.applied,"rev":self.db.rev,"site":site,"exe":exe,"rule":matching,"editable":editable,"targets":self.names,"actual":actual,"defaultProxy":self.db.policy.default_proxy,"warnings":self.alerts.len()}),
         )
     }
 }

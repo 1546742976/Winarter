@@ -65,7 +65,7 @@ def smoke(tmp):
             proc.terminate()
             proc.wait(5)
         service = home / 'data/service.json'
-        if service.exists():
+        if service.exists() and json.loads(service.read_text(encoding='utf-8'))['port']:
             ep = json.loads(service.read_text(encoding='utf-8'))
             req = urllib.request.Request('http://127.0.0.1:' + str(ep['port']) + '/rpc', data=b'{"op":"shutdown"}',
                                          headers={'Authorization': 'Bearer ' + ep['token']})

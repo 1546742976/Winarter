@@ -4,10 +4,13 @@ import {
   statSync,
   copyFileSync,
   mkdirSync,
+  mkdtempSync,
+  rmdirSync,
   rmSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 const cmd = process.argv[2];
 const version = JSON.parse(readFileSync("package.json", "utf8")).version;
@@ -76,17 +79,59 @@ if (cmd === "verify") {
     verify(input, ext);
     if (ext === "dmg") {
       execFileSync("hdiutil", ["verify", input], { stdio: "inherit" });
-      execFileSync(
-        "codesign",
-        ["--verify", "--deep", "--strict", join(root, "macos", "Winarter.app")],
-        { stdio: "inherit" },
-      );
-      execFileSync("lipo", [
-        "-verify_arch",
-        "x86_64",
-        "arm64",
-        join(root, "macos", "Winarter.app", "Contents", "MacOS", "winarter"),
+      // Tauri removes the staging app when building only a DMG. Inspect what
+      // the user receives, including the bundled browser resources.
+      const mount = mkdtempSync(join(tmpdir(), "winarter-mount-"));
+      execFileSync("hdiutil", [
+        "attach",
+        "-readonly",
+        "-nobrowse",
+        "-mountpoint",
+        mount,
+        input,
       ]);
+      try {
+        const app = join(mount, "Winarter.app");
+        const exe = join(app, "Contents", "MacOS", "winarter");
+        execFileSync("codesign", ["--verify", "--deep", "--strict", app], {
+          stdio: "inherit",
+        });
+        execFileSync("lipo", ["-verify_arch", "x86_64", "arm64", exe]);
+        for (const browser of ["chromium", "firefox", "safari"]) {
+          const manifest = join(
+            app,
+            "Contents",
+            "Resources",
+            "extensions",
+            browser,
+            "manifest.json",
+          );
+          assert.equal(
+            JSON.parse(readFileSync(manifest, "utf8")).version,
+            version,
+          );
+        }
+        execFileSync(process.execPath, ["scripts/native-check.mjs", exe], {
+          stdio: "inherit",
+        });
+      } finally {
+        execFileSync("hdiutil", ["detach", mount]);
+        try {
+          rmdirSync(mount);
+        } catch (e) {
+          if (e.code !== "ENOENT") throw e;
+        }
+      }
+    }
+    if (ext === "AppImage") {
+      assert.equal(
+        readFileSync(input).subarray(8, 11).toString("hex"),
+        "414902",
+      );
+      execFileSync(process.execPath, ["scripts/native-check.mjs", input], {
+        stdio: "inherit",
+        env: { ...process.env, APPIMAGE_EXTRACT_AND_RUN: "1" },
+      });
     }
     if (ext === "rpm")
       execFileSync("rpm", ["-qp", input], { stdio: "inherit" });

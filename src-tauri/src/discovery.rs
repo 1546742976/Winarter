@@ -76,9 +76,54 @@ fn online_pids() -> HashSet<u32> {
     }
     out
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn online_pids() -> HashSet<u32> {
-    HashSet::new()
+    use std::fs;
+    let mut established = HashSet::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(data) = fs::read_to_string(table) else {
+            continue;
+        };
+        for line in data.lines().skip(1) {
+            let mut fields = line.split_whitespace();
+            if fields.nth(3) == Some("01") {
+                if let Some(ino) = fields.nth(5).filter(|ino| *ino != "0") {
+                    established.insert(format!("socket:[{ino}]"));
+                }
+            }
+        }
+    }
+    if established.is_empty() {
+        return HashSet::new();
+    }
+    fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            let mut fds = fs::read_dir(entry.path().join("fd")).ok()?.flatten();
+            fds.any(|fd| {
+                fs::read_link(fd.path())
+                    .is_ok_and(|p| p.to_str().is_some_and(|s| established.contains(s)))
+            })
+            .then_some(pid)
+        })
+        .collect()
+}
+#[cfg(target_os = "macos")]
+fn online_pids() -> HashSet<u32> {
+    // PID-only output, no hostname lookup, restricted to processes visible to the current user.
+    let Ok(data) = crate::broker::hidden("/usr/sbin/lsof")
+        .args(["-nP", "-iTCP", "-sTCP:ESTABLISHED", "-Fp"])
+        .output()
+    else {
+        return HashSet::new();
+    };
+    String::from_utf8_lossy(&data.stdout)
+        .lines()
+        .filter_map(|s| s.strip_prefix('p')?.parse().ok())
+        .collect()
 }
 #[cfg(windows)]
 fn installed() -> HashMap<String, App> {
@@ -134,32 +179,111 @@ fn installed() -> HashMap<String, App> {
     }
     result
 }
+#[cfg(target_os = "macos")]
+pub fn bundle_executable(bundle: &std::path::Path) -> Option<std::path::PathBuf> {
+    let bin = bundle.join("Contents/MacOS");
+    let default = bin.join(bundle.file_stem()?);
+    if default.is_file() {
+        return Some(default);
+    }
+    let out = crate::broker::hidden("/usr/bin/plutil")
+        .args(["-extract", "CFBundleExecutable", "raw", "-o", "-"])
+        .arg(bundle.join("Contents/Info.plist"))
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let value = std::str::from_utf8(&out.stdout).ok()?.trim();
+    if value.is_empty() || value.contains('/') {
+        return None;
+    }
+    let exe = bin.join(value);
+    exe.is_file().then_some(exe)
+}
+#[cfg(target_os = "linux")]
+fn linux_app(desktop: &std::path::Path) -> Option<(std::path::PathBuf, String)> {
+    let contents = std::fs::read_to_string(desktop).ok()?;
+    let entry = contents
+        .split("[Desktop Entry]")
+        .nth(1)?
+        .split("\n[")
+        .next()?;
+    let field = |name: &str| entry.lines().find_map(|l| l.strip_prefix(name));
+    if field("Hidden=") == Some("true") || field("Type=") != Some("Application") {
+        return None;
+    }
+    let cmd = field("Exec=")?.trim();
+    let exe = if let Some(trimmed) = cmd.strip_prefix('"') {
+        trimmed.split_once('"')?.0
+    } else {
+        let mut args = cmd.split_whitespace();
+        let first = args.next()?;
+        if first == "env" || first == "/usr/bin/env" {
+            args.find(|a| !a.starts_with('-') && !a.contains('='))?
+        } else {
+            first
+        }
+    };
+    if matches!(
+        basename(exe),
+        "sh" | "bash" | "flatpak" | "env" | "snap" | "xdg-open"
+    ) {
+        return None;
+    }
+    let path = if exe.starts_with('/') {
+        std::path::PathBuf::from(exe)
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(exe))
+            .find(|p| p.is_file())?
+    };
+    let path = std::fs::canonicalize(path).ok()?;
+    Some((path, field("Name=").unwrap_or_else(|| basename(exe)).into()))
+}
 #[cfg(not(windows))]
 fn installed() -> HashMap<String, App> {
+    use std::path::PathBuf;
     let mut m = HashMap::new();
-    for root in [
-        "/Applications",
-        "/usr/share/applications",
-        "/usr/local/share/applications",
-    ] {
+    #[cfg(target_os = "macos")]
+    let roots = [
+        Some(PathBuf::from("/Applications")),
+        Some(PathBuf::from("/System/Applications")),
+        dirs::home_dir().map(|p| p.join("Applications")),
+    ];
+    #[cfg(target_os = "linux")]
+    let roots = [
+        Some(PathBuf::from("/usr/share/applications")),
+        Some(PathBuf::from("/usr/local/share/applications")),
+        dirs::data_dir().map(|p| p.join("applications")),
+    ];
+    for root in roots.into_iter().flatten() {
         for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
             let p = entry.path();
-            let path = if let Some("app") = p.extension().and_then(|s| s.to_str()) {
-                p.join("Contents/MacOS")
-                    .join(p.file_stem().unwrap_or_default())
-            } else if p.extension().is_some_and(|e| e == "desktop") {
-                let Ok(file) = std::fs::read_to_string(&p) else {
-                    continue;
-                };
-                let Some(exec) = file
-                    .lines()
-                    .find_map(|l| l.strip_prefix("Exec="))
-                    .and_then(|l| l.split_whitespace().next())
-                else {
-                    continue;
-                };
-                std::path::Path::new("/usr/bin").join(exec)
-            } else {
+            #[cfg(target_os = "macos")]
+            let Some((path, name)) = p
+                .extension()
+                .filter(|e| *e == "app")
+                .and_then(|_| bundle_executable(&p))
+                .map(|bin| {
+                    (
+                        bin,
+                        p.file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string(),
+                    )
+                })
+            else {
+                continue;
+            };
+            #[cfg(target_os = "linux")]
+            let Some((path, name)) = p
+                .extension()
+                .filter(|e| *e == "desktop")
+                .and_then(|_| linux_app(&p))
+            else {
                 continue;
             };
             if path.is_file() {
@@ -167,7 +291,7 @@ fn installed() -> HashMap<String, App> {
                 m.insert(
                     s.to_lowercase(),
                     App {
-                        name: basename(&s).to_owned(),
+                        name,
                         path: s,
                         running: false,
                         online: false,

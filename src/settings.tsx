@@ -295,6 +295,11 @@ export function Options({ guard }: { guard: boolean }) {
           description="默认只保存在内存中。开启后最多保存 500 个域名，可能包含无痕访问，不保存完整网址。关闭时清空历史。"
         >
           <button
+            onClick={() => save({ ...p, historyPaused: !p.historyPaused })}
+          >
+            {p.historyPaused ? "继续记录" : "暂停记录"}
+          </button>
+          <button
             onClick={() =>
               confirm(
                 p.history ? "关闭并清空历史？" : "开启本地历史？",

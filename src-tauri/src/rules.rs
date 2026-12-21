@@ -40,6 +40,7 @@ pub struct Policy {
     pub last_resort: Action,
     pub protect: bool,
     pub history: bool,
+    pub history_paused: bool,
 }
 impl Default for Policy {
     fn default() -> Self {
@@ -51,6 +52,7 @@ impl Default for Policy {
             last_resort: Action::Block,
             protect: true,
             history: false,
+            history_paused: false,
         }
     }
 }

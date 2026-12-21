@@ -205,20 +205,19 @@ pub fn pick() -> Result<Value> {
     #[cfg(not(windows))]
     {
         #[cfg(target_os = "macos")]
-        let out = broker::hidden("osascript")
+        let out = broker::hidden("/usr/bin/osascript")
             .args(["-e", "POSIX path of (choose application as alias)"])
             .output()?;
         #[cfg(target_os = "linux")]
         let out = broker::hidden("zenity").arg("--file-selection").output()?;
-        let mut path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
         if !out.status.success() {
             return Ok(Value::Null);
         }
-        if path.extension().is_some_and(|ext| ext == "app") {
-            path = path
-                .join("Contents/MacOS")
-                .join(path.file_stem().unwrap_or_default())
-        }
+        #[cfg(target_os = "macos")]
+        let path = crate::discovery::bundle_executable(&path)
+            .ok_or_else(|| anyhow::anyhow!("未找到应用可执行文件"))?;
+        ensure!(path.is_file(), "请选择程序文件");
         Ok(json!(path))
     }
 }

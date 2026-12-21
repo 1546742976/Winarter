@@ -14,6 +14,7 @@ import {
   base,
   eq,
   fresh,
+  hostMatch,
   label,
   observed,
   size,
@@ -28,6 +29,7 @@ type Row = {
   app: string;
   domain: string;
   r?: Rule;
+  inherited?: Rule;
   child?: boolean;
   list: Connection[];
 };
@@ -40,11 +42,13 @@ export function Manage({ sites }: { sites: boolean }) {
     loadingApps,
     edit,
     upsert,
+    save,
     reconnect,
     remove,
     navigate,
   } = useApp();
-  const [tab, setTab] = useState(0),
+  const [checked, mark] = useState<string[]>([]),
+    [tab, setTab] = useState(0),
     [key, select] = useState(""),
     [limit, show] = useState(100);
   const tabs = sites
@@ -77,12 +81,15 @@ export function Manage({ sites }: { sites: boolean }) {
           (c) => c.host === h && (!r || appMatch(r.app, c.app)),
         );
         result.push({
-          key: r?.id || h,
+          key: tab === 0 && r ? r.id : h,
           name: h,
           status: r?.app ? base(r.app) : "所有应用",
           app: r?.app || "",
           domain: h,
           r,
+          inherited: !r
+            ? websites.find((x) => !x.app && !x.disabled && hostMatch(x, h))
+            : undefined,
           child,
           list,
         });
@@ -139,6 +146,32 @@ export function Manage({ sites }: { sites: boolean }) {
           list,
         });
       }
+      // The core may identify processes that exited since the last local scan.
+      const detected = new Set(
+        apps.flatMap((a) => [a.path.toLowerCase(), base(a.path).toLowerCase()]),
+      );
+      for (const c of state.connections) {
+        if (
+          !c.app ||
+          detected.has(c.app.toLowerCase()) ||
+          !c.app.toLowerCase().includes(q) ||
+          tab === 1
+        )
+          continue;
+        detected.add(c.app.toLowerCase());
+        const r = appRules.find((r) => appMatch(r.app, c.app));
+        if (r) known.add(r.id);
+        if (tab !== 3 || r)
+          result.push({
+            key: c.app,
+            name: base(c.app),
+            status: "内核连接",
+            app: c.app,
+            domain: "",
+            r,
+            list: groups.get(c.app.toLowerCase()) || [],
+          });
+      }
       for (const r of appRules)
         if (
           !known.has(r.id) &&
@@ -168,6 +201,14 @@ export function Manage({ sites }: { sites: boolean }) {
     state.history,
   ]);
   const row = rows.find((x) => x.key === key) || rows[0];
+  const batch = sites && tab > 0;
+  const candidates = batch ? rows.filter((r) => !r.r).map((r) => r.domain) : [];
+  const selected = candidates.filter((h) => checked.includes(h));
+  function addSelected(action: "proxy" | "direct") {
+    const additions = selected.map((domain) => ({ ...fresh(domain), action }));
+    if (additions.length)
+      save({ ...state.policy, rules: [...state.policy.rules, ...additions] });
+  }
   const set = (item: Row, action: "proxy" | "direct") => {
     select(item.key);
     upsert({
@@ -228,6 +269,7 @@ export function Manage({ sites }: { sites: boolean }) {
             key={x}
             onClick={() => {
               select("");
+              mark([]);
               setTab(i);
               show(100);
             }}
@@ -247,7 +289,34 @@ export function Manage({ sites }: { sites: boolean }) {
       {sites && tab === 2 && (
         <div className="note">
           仅列出内核观察到的域名，可能包含后台和无痕请求。
+          {state.policy.historyPaused && "已暂停记录。"}
           {state.policy.history ? "本地历史已开启。" : "退出桌面界面时清空。"}
+        </div>
+      )}
+      {batch && candidates.length > 0 && (
+        <div className="flex selection">
+          <label className="flex">
+            <input
+              type="checkbox"
+              checked={selected.length === candidates.length}
+              onChange={(e) => mark(e.target.checked ? candidates : [])}
+            />
+            全选未设置项
+          </label>
+          <small>已选 {selected.length}</small>
+          <button
+            className="push"
+            disabled={!selected.length}
+            onClick={() => addSelected("proxy")}
+          >
+            批量代理
+          </button>
+          <button
+            disabled={!selected.length}
+            onClick={() => addSelected("direct")}
+          >
+            批量直连
+          </button>
         </div>
       )}
       <div className="split">
@@ -273,6 +342,21 @@ export function Manage({ sites }: { sites: boolean }) {
               onClick={() => select(x.key)}
             >
               <div className="flex name" title={x.app || x.domain}>
+                {batch && !x.r && (
+                  <input
+                    type="checkbox"
+                    aria-label={"选择 " + x.domain}
+                    checked={checked.includes(x.domain)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) =>
+                      mark(
+                        e.target.checked
+                          ? [...checked, x.domain]
+                          : checked.filter((h) => h !== x.domain),
+                      )
+                    }
+                  />
+                )}
                 {sites ? (
                   x.child && <span className="muted">└</span>
                 ) : (
@@ -331,7 +415,11 @@ export function Manage({ sites }: { sites: boolean }) {
             {quick(row, true)}
             <dl>
               <dt>当前设置</dt>
-              <dd>{label(row.r)}</dd>
+              <dd title={row.inherited?.domain}>
+                {row.inherited
+                  ? "继承 · " + label(row.inherited)
+                  : label(row.r)}
+              </dd>
               <dt>{sites ? "生效范围" : "运行状态"}</dt>
               <dd>{row.status}</dd>
               <dt>实际连接</dt>

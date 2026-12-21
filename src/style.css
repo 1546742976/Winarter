@@ -608,14 +608,24 @@ option {
 }
 .gridRow {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(66px, 17%) 123px minmax(
-      77px,
-      17%
-    ) 15px;
+  grid-template-columns:
+    minmax(120px, 1fr) minmax(66px, 17%) 123px minmax(77px, 17%)
+    15px;
   align-items: center;
   gap: 7px;
   font-size: 13px;
   padding: 0 12px;
+}
+.selection {
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+.selection label {
+  margin: 0;
+  cursor: pointer;
+}
+.name input[type="checkbox"] {
+  flex-shrink: 0;
 }
 .header {
   color: #aaa;

@@ -83,6 +83,23 @@ def test(home):
             expect(page.get_by_role('dialog')).to_have_count(0)
             assert rpc({'op':'state'})['policy']['rules'][0]['domain']=='docs.github.com'
             shot('rules')
+            rpc({'op':'extension','kind':'sync','browser':'chrome:test',
+                 'tabs':['github.com','help.example.org','example.net']})
+            tab('网站管理')
+            button('打开的标签页').click()
+            page.get_by_label('全选未设置项').check()
+            button('批量直连').click()
+            expect(page.get_by_text('已保存到本地',exact=False)).to_be_visible()
+            tab('规则管理')
+            expect(page.locator('main').get_by_text('example.net',exact=False).first).to_be_attached()
+            saved=rpc({'op':'state'})['policy']['rules']
+            assert [r['action'] for r in saved if r['domain']=='github.com']==['proxy']
+            assert len([r for r in saved if 'example.' in r['domain'] and r['action']=='direct'])==2
+            tab('设置')
+            button('暂停记录').click()
+            expect(button('继续记录')).to_be_attached()
+            button('继续记录').click()
+            expect(button('暂停记录')).to_be_attached()
             for w,h in [(900,620),(1440,900)]:
                 page.set_viewport_size({'width':w,'height':h})
                 for i,name in enumerate(['网络概览','应用管理','网站管理','规则管理','网络监控','安全保护','设置']):

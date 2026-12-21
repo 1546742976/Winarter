@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createServer, request } from "node:http";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { runInNewContext } from "node:vm";
 import {
   mkdirSync,
@@ -70,7 +71,7 @@ test(
   "Mihomo integration • local HTTP relay, no subscription or internet",
   {
     skip: !existsSync(core) ? "Set MIHOMO to a core executable" : false,
-    timeout: 45000,
+    timeout: 95000,
   },
   async (t) => {
     assert.ok(existsSync(cli), "Build winarter-rules first");
@@ -81,10 +82,14 @@ test(
         res.write("waiting");
         return;
       }
+      res.setHeader("Connection", "close");
       res.end("DIRECT");
     });
     const relay = createServer((_, res) => res.end("PROXY"));
     relay.on("connect", (_, socket, head) => {
+      socket.on("error", (err) => {
+        if (err.code !== "ECONNRESET") throw err;
+      });
       socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       const reply = () =>
         socket.end(
@@ -132,7 +137,11 @@ test(
       secret,
       "find-process-mode": "always",
       "log-level": "info",
-      hosts: Object.fromEntries(names.map((h) => [h, host])),
+      hosts: Object.fromEntries(
+        [...names, "route.test", "sub.route.test", "docs.route.test"].map(
+          (h) => [h, host],
+        ),
+      ),
       proxies: [{ name: "Route", type: "http", server: host, port: up }],
       rules: ["MATCH,Route"],
     };
@@ -435,6 +444,70 @@ test(
         state = await rpc("link", { rev: state.rev });
         assert.equal(state.applied, true, state.fault);
         await check("docs.github.com", "DIRECT");
+        if (process.env.WINARTER_BROWSER_TEST) {
+          await rpc("save", {
+            rev: state.rev,
+            policy: {
+              defaultProxy: "Route",
+              rules: [
+                rule("a", "chrome.exe", "test", "direct"),
+                rule("b", "", "docs.route.test", "direct"),
+                rule("c", "", "guard.test", "proxy"),
+                rule("d", "", "docs.guard.test", "direct"),
+                { ...rule("e", "", "just.guard.test", "follow"), exact: true },
+              ],
+            },
+          });
+          const browser = spawn(
+            "python",
+            ["-u", "tests/browser_smoke.py", String(port), String(target)],
+            {
+              env: {
+                ...process.env,
+                WINARTER_TEST_ROOT: home,
+                PYTHONIOENCODING: "utf8",
+              },
+              windowsHide: true,
+            },
+          );
+          const ended = once(browser, "exit");
+          let err = "";
+          browser.stderr.on("data", (b) => {
+            err += b;
+          });
+          try {
+            for await (const line of createInterface({
+              input: browser.stdout,
+            })) {
+              if (line === "OFFLINE") {
+                state = await rpc("state");
+                assert.equal(
+                  state.policy.rules.filter((r) => r.domain === "route.test")
+                    .length,
+                  1,
+                );
+                await stop();
+                state = await rpc("refresh");
+                assert.equal(state.online, false);
+                browser.stdin.write("ok\n");
+              } else if (line === "ONLINE") {
+                const current = runInNewContext(
+                  readFileSync(script, "utf8") + "\nmain(config)",
+                  { config: structuredClone(base) },
+                  { timeout: 500 },
+                );
+                await start(current);
+                state = await rpc("refresh");
+                assert.ok(state.applied, state.fault);
+                browser.stdin.write("ok\n");
+              } else t.diagnostic(line);
+            }
+            assert.equal((await ended)[0], 0, err.slice(-1700));
+          } finally {
+            if (browser.exitCode === null) browser.kill();
+          }
+          state = await rpc("state");
+        }
         const managed = readFileSync(script, "utf8");
         await stop();
         state = await rpc("refresh");

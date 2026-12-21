@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { web } from "./api";
 import { normalizeSite, fresh, label, base, type Rule } from "../src/types";
 type Info = {
   site: string;
@@ -7,6 +8,7 @@ type Info = {
   rev: number;
   exe: string;
   rule: Rule | null;
+  editable: Rule | null;
   actual: string[][];
   targets: string[];
   defaultProxy: string;
@@ -24,7 +26,7 @@ function Popup() {
     setPending(true);
     notify("");
     try {
-      const [tab] = await chrome.tabs.query({
+      const [tab] = await web.tabs.query({
         active: true,
         currentWindow: true,
       });
@@ -36,7 +38,7 @@ function Popup() {
         if (kind !== "get" && domain !== info?.site)
           throw Error("标签已变化，请重新打开扩展。");
       }
-      const data: Info = await chrome.runtime.sendMessage({
+      const data: Info = await web.runtime.sendMessage({
         kind,
         domain,
         rev: info?.rev,
@@ -52,7 +54,17 @@ function Popup() {
         return;
       }
       setInfo(data);
-      setRule(data.rule?.domain ? { ...data.rule, domain } : fresh(domain));
+      setRule(
+        data.editable ??
+          (data.rule?.domain
+            ? {
+                ...data.rule,
+                id: crypto.randomUUID(),
+                app: data.rule.app ? data.exe : "",
+                domain,
+              }
+            : fresh(domain)),
+      );
       if (kind !== "get")
         notify(
           data.applied ? "已加载，新连接将按规则分流" : "请检查 Clash 状态",
@@ -65,8 +77,8 @@ function Popup() {
   }
   useEffect(() => {
     send("get");
-    chrome.permissions.contains({ permissions: ["tabs"] }).then(setAccess);
-    chrome.storage.local
+    web.permissions.contains({ permissions: ["tabs"] }).then(setAccess);
+    web.storage.local
       .get("browser")
       .then((x) => choose(String(x.browser || "")));
   }, []);
@@ -87,6 +99,12 @@ function Popup() {
               : ""}
           </p>
           <p>实际连接　{info.actual[0]?.join(" ← ") || "未观察到"}</p>
+          {!!info.warnings && (
+            <p>有 {info.warnings} 条规则使用备用策略，请在桌面端查看。</p>
+          )}
+          {info.editable && info.editable.id !== info.rule?.id && (
+            <p>当前设置被更高优先级的规则覆盖。</p>
+          )}
           {!info.applied && <p>请在桌面端接入 Clash。</p>}
           <div className="buttons">
             {(["proxy", "direct", "follow"] as const).map((k, i) => (
@@ -137,12 +155,24 @@ function Popup() {
               ))}
             </select>
           </label>
+          <label>
+            备用策略
+            <select
+              value={rule.backup}
+              onChange={(e) => setRule({ ...rule, backup: e.target.value })}
+            >
+              <option value="">按默认顺序</option>
+              {info.targets.map((n) => (
+                <option key={n}>{n}</option>
+              ))}
+            </select>
+          </label>
           <div className="buttons">
             <button disabled={disabled} onClick={() => send("set")}>
               保存设置
             </button>
             <button
-              disabled={disabled || info.rule?.domain !== info.site}
+              disabled={disabled || !info.editable}
               onClick={() => send("remove")}
             >
               取消设置
@@ -160,10 +190,10 @@ function Popup() {
               try {
                 if (e.target.checked)
                   setAccess(
-                    await chrome.permissions.request({ permissions: ["tabs"] }),
+                    await web.permissions.request({ permissions: ["tabs"] }),
                   );
                 else if (
-                  await chrome.permissions.remove({ permissions: ["tabs"] })
+                  await web.permissions.remove({ permissions: ["tabs"] })
                 )
                   setAccess(false);
               } catch {
@@ -181,7 +211,7 @@ function Popup() {
               value={browser}
               onChange={async (e) => {
                 const name = e.target.value;
-                await chrome.storage.local.set({ browser: name });
+                await web.storage.local.set({ browser: name });
                 choose(name);
                 await send("get");
               }}
