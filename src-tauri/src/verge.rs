@@ -93,7 +93,25 @@ pub fn targets(v: &Value) -> Vec<String> {
     names.sort_by_key(|n| (!v["proxies"][n]["all"].is_array(), n.clone()));
     names
 }
-pub fn usable(v: &Value) -> HashSet<String> {
+pub fn usable(v: &Value, failed: &mut HashSet<String>) -> HashSet<String> {
+    // Reloading a Mihomo config can reset alive=true and discard a node's
+    // delay history. Require a successful observation before using it again.
+    if let Some(proxies) = v["proxies"].as_object() {
+        failed.retain(|n| proxies.contains_key(n));
+        for (name, p) in proxies {
+            if p["alive"] == false {
+                failed.insert(name.clone());
+            } else if p["alive"] == true
+                && p["history"]
+                    .as_array()
+                    .and_then(|a| a.last())
+                    .and_then(|h| h["delay"].as_u64())
+                    .is_some_and(|d| d > 0)
+            {
+                failed.remove(name);
+            }
+        }
+    }
     targets(v)
         .into_iter()
         .filter(|name| {
@@ -103,12 +121,23 @@ pub fn usable(v: &Value) -> HashSet<String> {
                 if matches!(
                     cur,
                     "DIRECT" | "REJECT" | "PASS" | "COMPATIBLE" | "REJECT-DROP"
-                ) || p["alive"] == false
+                ) || failed.contains(cur)
+                    || !p.is_object()
+                    || matches!(
+                        p["type"].as_str(),
+                        Some("Direct" | "Reject" | "Pass" | "Compatible")
+                    )
                 {
                     return false;
                 }
                 match p["now"].as_str() {
                     Some(next) if !next.is_empty() && next != cur => cur = next,
+                    _ if p["all"].is_array()
+                        && p["type"] != "LoadBalance"
+                        && p["type"] != "Relay" =>
+                    {
+                        return false
+                    }
                     _ => return true,
                 }
             }
@@ -306,6 +335,7 @@ pub fn apply(
     old: &Option<Link>,
     policy: Option<&Policy>,
     previous: Option<&[String]>,
+    failed: &mut HashSet<String>,
     commit: impl FnOnce(&Applied) -> Result<()>,
 ) -> Result<Applied> {
     recover(old)?;
@@ -344,7 +374,7 @@ pub fn apply(
                 || !p.default_proxy.is_empty(),
             "请先在设置中选择默认代理"
         );
-        p.compile(Some(&usable(&proxies)))?
+        p.compile(Some(&usable(&proxies, failed)))?
     } else {
         (vec![], vec![])
     };

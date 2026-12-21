@@ -261,6 +261,8 @@ pub fn desktop(req: Value, resource: PathBuf) -> Result<Value> {
             broker::start()?;
             Ok(Value::Null)
         }
+        #[cfg(target_os = "macos")]
+        "safariPair" => broker::call(&req),
         "state" | "refresh" | "clearHistory" | "apps" | "reconnect" | "preview" | "save"
         | "link" | "unlink" | "restoreOffline" | "test" => broker::call(&req),
         _ => bail!("操作不支持"),

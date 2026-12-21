@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { web } from "./api";
+import { web, safari } from "./api";
 import { normalizeSite, fresh, label, base, type Rule } from "../src/types";
 type Info = {
   site: string;
@@ -19,6 +19,7 @@ function Popup() {
   const [info, setInfo] = useState<Info>(),
     [status, notify] = useState(""),
     [access, setAccess] = useState(false),
+    [code, setCode] = useState(""),
     [pending, setPending] = useState(false),
     [rule, setRule] = useState<Rule>(() => fresh()),
     [browser, choose] = useState("");
@@ -90,6 +91,38 @@ function Popup() {
         <button onClick={() => send("open")}>桌面端 ↗</button>
       </header>
       <h2>{info?.site || "当前网站"}</h2>
+      {safari && !info && (
+        <div>
+          <p>在 Mac 桌面端「设置 → Safari 配对」获取配对码。</p>
+          <div className="buttons">
+            <input
+              type="password"
+              autoComplete="off"
+              placeholder="本机配对码"
+              value={code}
+              onChange={(ev) => setCode(ev.target.value)}
+            />
+            <button
+              disabled={!code.trim() || pending}
+              onClick={async () => {
+                try {
+                  const reply = await web.runtime.sendMessage({
+                    kind: "pair",
+                    code: code.trim(),
+                  });
+                  if (!reply?.ok) throw Error(reply?.error || "配对失败");
+                  setCode("");
+                  await send("get");
+                } catch (e) {
+                  notify(String(e));
+                }
+              }}
+            >
+              配对
+            </button>
+          </div>
+        </div>
+      )}
       {info && (
         <>
           <p>
@@ -205,33 +238,35 @@ function Popup() {
         </label>
         <details>
           <summary>更多选项</summary>
-          <label>
-            浏览器识别
-            <select
-              value={browser}
-              onChange={async (e) => {
-                const name = e.target.value;
-                await web.storage.local.set({ browser: name });
-                choose(name);
-                await send("get");
-              }}
-            >
-              {[
-                "",
-                "chrome",
-                "edge",
-                "firefox",
-                "brave",
-                "opera",
-                "vivaldi",
-                "safari",
-              ].map((n) => (
-                <option key={n} value={n}>
-                  {n || "自动"}
-                </option>
-              ))}
-            </select>
-          </label>
+          {!safari && (
+            <label>
+              浏览器识别
+              <select
+                value={browser}
+                onChange={async (e) => {
+                  const name = e.target.value;
+                  await web.storage.local.set({ browser: name });
+                  choose(name);
+                  await send("get");
+                }}
+              >
+                {[
+                  "",
+                  "chrome",
+                  "edge",
+                  "firefox",
+                  "brave",
+                  "opera",
+                  "vivaldi",
+                  "safari",
+                ].map((n) => (
+                  <option key={n} value={n}>
+                    {n || "自动"}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <button onClick={() => send("clear")}>解除扩展残留阻断</button>
         </details>
       </footer>

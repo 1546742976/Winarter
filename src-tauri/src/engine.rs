@@ -31,6 +31,8 @@ pub struct Engine {
     version: String,
     names: Vec<String>,
     available: HashSet<String>,
+    failed: HashSet<String>,
+    synced_runtime: Option<std::time::SystemTime>,
     alerts: Vec<String>,
     conns: Vec<Value>,
     history: Vec<String>,
@@ -46,8 +48,16 @@ pub struct Engine {
     guard: String,
     applied: bool,
     retry: Option<Instant>,
-    lost_count: u32,
     conflicts: Value,
+}
+fn runtime_stamp() -> Option<std::time::SystemTime> {
+    storage::verge()
+        .ok()?
+        .join("clash-verge.yaml")
+        .metadata()
+        .ok()?
+        .modified()
+        .ok()
 }
 fn number(v: &Value) -> u64 {
     v.as_u64().unwrap_or(0)
@@ -128,6 +138,7 @@ impl Engine {
                 &self.db.link,
                 linked.then_some(&next.policy),
                 previous,
+                &mut self.failed,
                 |a: &Applied| {
                     staged.link = a.link.clone();
                     staged.lines = a.lines.clone();
@@ -137,6 +148,10 @@ impl Engine {
             next = staged;
             self.alerts = done.warnings;
             self.applied = linked;
+            self.synced_runtime = runtime_stamp();
+            if !linked {
+                self.failed.clear();
+            }
             self.refresh_needed = true;
         } else {
             storage::save("state.json", &next)?;
@@ -166,7 +181,7 @@ impl Engine {
                 .to_string();
             let targets = api.get("/proxies")?;
             self.names = verge::targets(&targets);
-            self.available = verge::usable(&targets);
+            self.available = verge::usable(&targets, &mut self.failed);
             self.applied = false;
             if let Some(link) = &self.db.link {
                 let cur = verge::current()?;
@@ -179,15 +194,33 @@ impl Engine {
                     "扩展脚本在外部变更，暂停同步"
                 );
                 let live = api.get("/rules")?;
-                let present = live["rules"]
-                    .as_array()
-                    .is_some_and(|rows| rows.iter().any(|v| v["proxy"] == KEY));
+                let rows = live["rules"].as_array().context("内核没有返回规则")?;
+                let present = if self.db.lines.is_empty() {
+                    rows.iter().any(|v| v["proxy"] == KEY)
+                } else {
+                    rows.first()
+                        .is_some_and(|v| v["proxy"] == KEY && v["extra"]["disabled"] != true)
+                };
                 self.applied =
                     self.mode.eq_ignore_ascii_case("rule") && (present != self.db.lines.is_empty());
                 let (lines, warnings) = self.db.policy.compile(Some(&self.available))?;
                 self.alerts = warnings;
-                if self.mode.eq_ignore_ascii_case("rule")
-                    && (!self.applied || lines != self.db.lines)
+                let stamp = runtime_stamp();
+                // Verge may rebuild its script with the same entry name but new
+                // target names. Check the generated rows once per file change.
+                let changed = if stamp != self.synced_runtime {
+                    let config = verge::runtime()?;
+                    !lines.is_empty() && config["sub-rules"][KEY] != json!(lines)
+                } else {
+                    false
+                };
+                if lines != self.db.lines || changed {
+                    self.applied = false;
+                }
+                if self.applied {
+                    self.synced_runtime = stamp;
+                    self.retry = None;
+                } else if self.mode.eq_ignore_ascii_case("rule")
                     && self.retry.is_none_or(|t| t.elapsed().as_secs() > 20)
                 {
                     self.retry = Some(Instant::now());
@@ -251,7 +284,6 @@ impl Engine {
         match result {
             Ok(()) => {
                 self.online = true;
-                self.lost_count = 0;
                 if self.fault.starts_with("连接异常") {
                     self.fault.clear()
                 }
@@ -259,7 +291,6 @@ impl Engine {
             Err(e) => {
                 self.online = false;
                 self.applied = false;
-                self.lost_count = self.lost_count.saturating_add(1);
                 self.conns.clear();
                 self.last = None;
                 self.speed = [0, 0];
@@ -351,6 +382,7 @@ impl Engine {
                 verge::detach_offline(&self.db.link, || storage::save("state.json", &next))?;
                 self.db = next;
                 self.applied = false;
+                self.failed.clear();
                 self.alerts.clear();
                 self.tick();
             }

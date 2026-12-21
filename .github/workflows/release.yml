@@ -26,7 +26,7 @@ jobs:
             args: --bundles deb,rpm,appimage
           - name: macos-universal
             runner: macos-15
-            args: --target universal-apple-darwin --bundles dmg
+            args: --target universal-apple-darwin --bundles app
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,6 +67,9 @@ jobs:
         env:
           NO_STRIP: 'true'
           APPIMAGE_EXTRACT_AND_RUN: '1'
+      - name: Embed Safari extension, test native communication and make DMG
+        if: runner.os == 'macOS'
+        run: bash scripts/bundle-mac.sh
       - name: Verify native packages
         run: node scripts/packages.mjs ${{ matrix.name }}
       - name: Test Windows installation, guard lifecycle and removal

@@ -96,7 +96,17 @@ if (cmd === "verify") {
         execFileSync("codesign", ["--verify", "--deep", "--strict", app], {
           stdio: "inherit",
         });
-        execFileSync("lipo", ["-verify_arch", "x86_64", "arm64", exe]);
+        execFileSync("lipo", [exe, "-verify_arch", "x86_64", "arm64"]);
+        const safari = join(
+          app,
+          "Contents",
+          "PlugIns",
+          "WinarterSafari.appex",
+          "Contents",
+          "Resources",
+          "manifest.json",
+        );
+        assert.equal(JSON.parse(readFileSync(safari, "utf8")).version, version);
         for (const browser of ["chromium", "firefox", "safari"]) {
           const manifest = join(
             app,

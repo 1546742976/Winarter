@@ -29,6 +29,7 @@ export function Options({ guard }: { guard: boolean }) {
       useApp(),
     p = state.policy;
   const [proxy, setProxy] = useState(p.defaultProxy);
+  const [code, setCode] = useState("");
   const [system, setSystem] = useState({
     autostart: false,
     verge: false,
@@ -251,6 +252,41 @@ export function Options({ guard }: { guard: boolean }) {
       </section>
       <h2 className="sectionTitle">浏览器扩展</h2>
       <section className="panel settings">
+        {system.platform === "macos" && (
+          <Setting
+            name="Safari 配对 · 预览"
+            description="在 Safari 的 Winarter 扩展内输入本机配对码。重新生成会撤销旧配对。请勿把配对码分享给别人。"
+          >
+            {code && (
+              <input
+                aria-label="Safari 配对码"
+                value={code}
+                readOnly
+                onFocus={(e) => e.target.select()}
+              />
+            )}
+            <button
+              onClick={() =>
+                run(async () =>
+                  setCode(await rpc<string>("safariPair", { on: true })),
+                )
+              }
+            >
+              {code ? "重新生成" : "生成配对码"}
+            </button>
+            <button
+              onClick={() =>
+                run(async () => {
+                  await rpc("safariPair", { on: false });
+                  setCode("");
+                  tell("已解除配对");
+                })
+              }
+            >
+              解除配对
+            </button>
+          </Setting>
+        )}
         <Setting
           name="本机通信"
           description="先注册本机通信，再在浏览器扩展页加载 chromium 文件夹。Firefox 使用 firefox 文件夹。扩展不读取 Clash 密钥。"

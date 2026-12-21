@@ -20,6 +20,10 @@ tempfile="3"
 sysinfo="0.37"
 fs2="0.4"
 base64="0.22"
+[target.'cfg(target_os = "macos")'.dependencies]
+aes-gcm = "0.10.3"
+[dev-dependencies]
+aes-gcm = "0.10.3"
 [target.'cfg(windows)'.dependencies]
 winreg="0.55"
 windows-service="0.8"

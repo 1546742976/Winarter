@@ -76,8 +76,19 @@ pub fn serve() -> Result<()> {
     let _lock = single("worker.lock")?;
     let mut engine = Engine::start()?;
     engine.tick();
-    let server =
-        tiny_http::Server::http("127.0.0.1:0").map_err(|_| anyhow::anyhow!("本机接口不可用"))?;
+    #[cfg(any(target_os = "macos", test))]
+    let mut safari = storage::load::<crate::safari::Pairing>("safari.json").unwrap_or_default();
+    #[cfg(any(target_os = "macos", test))]
+    let port = if safari.enabled(safari.port) {
+        safari.port
+    } else {
+        0
+    };
+    #[cfg(not(any(target_os = "macos", test)))]
+    let port = 0;
+    let server = tiny_http::Server::http(("127.0.0.1", port))
+        .or_else(|_| tiny_http::Server::http("127.0.0.1:0"))
+        .map_err(|_| anyhow::anyhow!("本机接口不可用"))?;
     let endpoint = Endpoint {
         port: server.server_addr().to_ip().unwrap().port(),
         token: Uuid::new_v4().to_string() + &Uuid::new_v4().to_string(),
@@ -103,9 +114,43 @@ pub fn serve() -> Result<()> {
             continue;
         };
         if request.method() != &tiny_http::Method::Post
-            || request.url() != "/rpc"
             || request.body_length().is_none_or(|n| n > 2_000_000)
             || request.headers().iter().any(|h| h.field.equiv("Origin"))
+        {
+            let _ = request.respond(tiny_http::Response::empty(403));
+            continue;
+        }
+        #[cfg(any(target_os = "macos", test))]
+        if request.url() == "/safari" && safari.enabled(endpoint.port) {
+            let mut bytes = Vec::new();
+            let result = request
+                .as_reader()
+                .take(800_001)
+                .read_to_end(&mut bytes)
+                .ok()
+                .filter(|n| *n <= 800_000)
+                .and_then(|_| {
+                    safari
+                        .exchange(&bytes, |data| {
+                            if data["kind"] == "open" {
+                                hidden(std::env::current_exe()?).spawn()?;
+                                return Ok(json!({"ok":true}));
+                            }
+                            engine
+                                .lock()
+                                .map_err(|_| anyhow::anyhow!("后台异常"))?
+                                .handle(data)
+                        })
+                        .ok()
+                });
+            if let Some(body) = result {
+                let _ = request.respond(tiny_http::Response::from_data(body));
+            } else {
+                let _ = request.respond(tiny_http::Response::empty(403));
+            }
+            continue;
+        }
+        if request.url() != "/rpc"
             || !request
                 .headers()
                 .iter()
@@ -116,6 +161,10 @@ pub fn serve() -> Result<()> {
         }
         let result = (|| -> Result<Value> {
             let data: Value = serde_json::from_reader(request.as_reader().take(2_000_001))?;
+            #[cfg(any(target_os = "macos", test))]
+            if data["op"] == "safariPair" {
+                return safari.change(endpoint.port, data["on"] == true);
+            }
             if data["op"] == "ping" {
                 return Ok(json!(true));
             }

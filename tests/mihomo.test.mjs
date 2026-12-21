@@ -98,6 +98,40 @@ test(
       if (head.length) reply();
       else socket.once("data", reply);
     });
+    const stopped = new Set(),
+      alternatives = [];
+    for (const name of ["Preferred", "Backup", "Fallback"]) {
+      const client = createServer((req, res) =>
+        stopped.has(name) ? req.socket.destroy() : res.end(name),
+      );
+      client.on("connect", (_, socket, head) => {
+        socket.on("error", () => {});
+        if (stopped.has(name)) return socket.destroy();
+        socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        const reply = () =>
+          setTimeout(
+            () =>
+              socket.end(
+                "HTTP/1.1 200 OK\r\nContent-Length: " +
+                  name.length +
+                  "\r\nConnection: close\r\n\r\n" +
+                  name,
+              ),
+            25,
+          );
+        if (head.length) reply();
+        else socket.once("data", reply);
+      });
+      alternatives.push({
+        name,
+        type: "http",
+        server: host,
+        port: await listen(client),
+      });
+      t.after(() => {
+        client.close();
+      });
+    }
     const target = await listen(direct),
       up = await listen(relay),
       port = await free(),
@@ -138,11 +172,18 @@ test(
       "find-process-mode": "always",
       "log-level": "info",
       hosts: Object.fromEntries(
-        [...names, "route.test", "sub.route.test", "docs.route.test"].map(
-          (h) => [h, host],
-        ),
+        [
+          ...names,
+          "fail.test",
+          "route.test",
+          "sub.route.test",
+          "docs.route.test",
+        ].map((h) => [h, host]),
       ),
-      proxies: [{ name: "Route", type: "http", server: host, port: up }],
+      proxies: [
+        { name: "Route", type: "http", server: host, port: up },
+        ...alternatives,
+      ],
       rules: ["MATCH,Route"],
     };
     const merge = (p) => {
@@ -444,6 +485,63 @@ test(
         state = await rpc("link", { rev: state.rev });
         assert.equal(state.applied, true, state.fault);
         await check("docs.github.com", "DIRECT");
+        const failurePolicy = {
+          defaultProxy: "Fallback",
+          rules: [
+            {
+              ...rule("a", "", "fail.test", "named"),
+              target: "Preferred",
+              backup: "Backup",
+            },
+            rule("b", "", "other.test", "direct"),
+          ],
+        };
+        state = await rpc("save", { rev: state.rev, policy: failurePolicy });
+        await check("fail.test", "Preferred");
+        async function health(name, available, next) {
+          if (available) stopped.delete(name);
+          else stopped.add(name);
+          const probe = await call(
+            "/proxies/" +
+              name +
+              "/delay?timeout=1100&url=" +
+              encodeURIComponent("http://127.0.0.1:" + target + "/status"),
+          );
+          assert.equal(
+            probe.ok,
+            available,
+            "probe " + name + " " + (await probe.text()),
+          );
+          state = await rpc("refresh");
+          assert.ok(state.applied, state.fault);
+          state = await rpc("refresh");
+          assert.equal(
+            state.warnings.length,
+            next === "Preferred" ? 0 : 1,
+            JSON.stringify(state.warnings),
+          );
+          const result = JSON.parse(
+            readFileSync(join(dataDir, "state.json"), "utf8"),
+          );
+          assert.ok(
+            result.lines.includes("DOMAIN-SUFFIX,fail.test," + next),
+            result.lines.join("/"),
+          );
+          if (next === "REJECT") {
+            await assert.rejects(
+              check("fail.test", "DIRECT"),
+              /socket hang up|ECONNRESET|timeout|REJECT/,
+            );
+            await check("other.test", "DIRECT");
+            t.diagnostic(
+              "failed routes -> REJECT while unrelated traffic stays DIRECT",
+            );
+          } else await check("fail.test", next);
+        }
+        await health("Preferred", false, "Backup");
+        await health("Backup", false, "Fallback");
+        await health("Fallback", false, "REJECT");
+        await health("Preferred", true, "Preferred");
         if (process.env.WINARTER_BROWSER_TEST) {
           await rpc("save", {
             rev: state.rev,

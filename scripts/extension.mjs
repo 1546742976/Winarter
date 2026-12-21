@@ -10,6 +10,7 @@ for (const browser of ["chromium", "firefox", "safari"]) {
     bundle: true,
     outdir: dest,
     format: "iife",
+    define: { __SAFARI__: String(browser === "safari") },
     target: ["chrome111", "firefox128", "safari17"],
     minify: true,
     legalComments: "inline",

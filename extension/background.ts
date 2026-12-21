@@ -1,5 +1,5 @@
 import { normalizeSite } from "../src/types";
-import { web } from "./api";
+import { web, safari } from "./api";
 type Site = { domain: string; block: boolean; exact: boolean };
 type Snapshot = {
   protect: boolean;
@@ -32,7 +32,7 @@ async function identity() {
   const data = await web.storage.local.get(["profile", "browser"]);
   const key = data.profile || crypto.randomUUID();
   if (!data.profile) await web.storage.local.set({ profile: key });
-  return (data.browser || name) + ":" + key;
+  return (safari ? "safari" : data.browser || name) + ":" + key;
 }
 async function snapshot() {
   const result = new Set<string>();
@@ -101,10 +101,38 @@ function retry() {
   if (timer) clearTimeout(timer);
   timer = setTimeout(sync, stopped ? 30000 : 3500);
 }
+async function received(msg: Snapshot) {
+  pending = false;
+  stopped = !!msg.exit;
+  retry();
+  if (msg.error) return status("?", "后台未连接，请检查本机通信");
+  try {
+    if (api || msg.protect) await protect(msg);
+    await status(
+      msg.protect ? "!" : "",
+      stopped
+        ? "后台已退出"
+        : msg.protect
+          ? "Clash 异常 · 网站保护中"
+          : "Winarter",
+    );
+  } catch {
+    await status("×", "网站保护未生效，请检查扩展权限");
+  }
+}
 async function sync() {
   if (pending) return;
   pending = true;
   try {
+    const message = {
+      kind: "sync",
+      browser: await identity(),
+      tabs: await snapshot(),
+    };
+    if (safari) {
+      await received(await web.runtime.sendNativeMessage(host, message));
+      return;
+    }
     if (!channel) {
       const port = web.runtime.connectNative(host);
       channel = port;
@@ -115,33 +143,9 @@ async function sync() {
         if (!stopped) void status("?", "后台未连接 · 已有阻断可在扩展中解除");
         retry();
       });
-      port.onMessage.addListener((msg: Snapshot) => {
-        pending = false;
-        stopped = !!msg.exit;
-        retry();
-        if (msg.error) {
-          void status("?", "后台未运行，点击启动");
-          return;
-        }
-        protect(msg)
-          .then(() =>
-            status(
-              msg.protect ? "!" : "",
-              stopped
-                ? "后台已退出"
-                : msg.protect
-                  ? "Clash 异常 · 网站保护中"
-                  : "Winarter",
-            ),
-          )
-          .catch(() => status("×", "网站保护未生效，请检查扩展权限"));
-      });
+      port.onMessage.addListener(received);
     }
-    channel.postMessage({
-      kind: "sync",
-      browser: await identity(),
-      tabs: await snapshot(),
-    });
+    channel.postMessage(message);
   } catch {
     pending = false;
     retry();
@@ -149,11 +153,15 @@ async function sync() {
 }
 web.runtime.onMessage.addListener((msg, sender, reply) => {
   if (
-    sender.id !== web.runtime.id ||
+    (sender.id && sender.id !== web.runtime.id) ||
     sender.url !== web.runtime.getURL("popup.html")
   )
     return false;
   if (msg.kind === "clear") {
+    if (!api) {
+      reply({ error: "当前浏览器不支持网站过滤" });
+      return false;
+    }
     api
       .getDynamicRules()
       .then(async (rs) => {
@@ -164,7 +172,11 @@ web.runtime.onMessage.addListener((msg, sender, reply) => {
       .catch((e) => reply({ error: String(e) }));
     return true;
   }
-  if (!["get", "set", "remove", "open"].includes(msg.kind)) return false;
+  if (
+    !["get", "set", "remove", "open"].includes(msg.kind) &&
+    !(safari && msg.kind === "pair")
+  )
+    return false;
   identity()
     .then((browser) => web.runtime.sendNativeMessage(host, { ...msg, browser }))
     .then((result) => {
@@ -184,6 +196,6 @@ web.alarms.onAlarm.addListener(() => {
 });
 web.alarms.create("connect", { periodInMinutes: 1 });
 web.runtime.onStartup.addListener(sync);
-web.permissions.onAdded.addListener(sync);
-web.permissions.onRemoved.addListener(sync);
+web.permissions.onAdded?.addListener(sync);
+web.permissions.onRemoved?.addListener(sync);
 sync();
