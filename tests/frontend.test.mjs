@@ -1,0 +1,77 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, existsSync } from "node:fs";
+import { buildSync } from "esbuild";
+import { createHash } from "node:crypto";
+const text = buildSync({
+  entryPoints: ["src/types.ts"],
+  write: false,
+  bundle: true,
+  format: "esm",
+}).outputFiles[0].text;
+const model = await import(
+  "data:text/javascript;base64," + Buffer.from(text).toString("base64")
+);
+test("only host is stored", () => {
+  assert.equal(
+    model.normalizeSite("HTTPS://github.COM:443/path?key=ignored"),
+    "github.com",
+  );
+  assert.equal(model.normalizeSite("文档.测试"), "xn--7dvp7d.xn--0zwm56d");
+  for (const value of [
+    "https://user@host.test",
+    "file:///a",
+    "http://127.0.0.1",
+  ])
+    assert.throws(() => model.normalizeSite(value));
+});
+test("suffix and application boundaries", () => {
+  const r = model.fresh("github.com", "chrome.exe");
+  assert.equal(
+    model.matches(r, { app: "C:/apps/chrome.exe", host: "docs.github.com" }),
+    true,
+  );
+  assert.equal(
+    model.matches(r, { app: "chrome.exe", host: "badgithub.com" }),
+    false,
+  );
+  assert.equal(
+    model.matches(r, { app: "msedge.exe", host: "github.com" }),
+    false,
+  );
+  assert.equal(
+    model.matches(
+      { ...r, exact: true },
+      { app: "chrome.exe", host: "docs.github.com" },
+    ),
+    false,
+  );
+  assert.equal(model.observed([]), "未观察到");
+});
+test("native browser IDs and permission boundaries", () => {
+  const code = readFileSync("src-tauri/src/platform.rs", "utf8");
+  for (const browser of ["chromium", "firefox", "safari"]) {
+    const dir = "src-tauri/extensions/" + browser + "/";
+    const m = JSON.parse(readFileSync(dir + "manifest.json", "utf8"));
+    assert.ok(
+      !m.permissions.includes("tabs") &&
+        m.optional_permissions.includes("tabs"),
+    );
+    assert.ok(!m.permissions.includes("history") && !m.host_permissions);
+    assert.ok(
+      existsSync(dir + "popup.js") && existsSync(dir + "background.js"),
+    );
+    if (m.key) {
+      const id = createHash("sha256")
+        .update(Buffer.from(m.key, "base64"))
+        .digest("hex")
+        .slice(0, 32)
+        .split("")
+        .map((x) => String.fromCharCode(97 + parseInt(x, 16)))
+        .join("");
+      assert.ok(code.includes(id));
+    }
+    if (browser === "firefox")
+      assert.ok(code.includes(m.browser_specific_settings.gecko.id));
+  }
+});

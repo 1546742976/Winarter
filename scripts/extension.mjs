@@ -1,0 +1,46 @@
+import { build } from "esbuild";
+import { mkdirSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
+const { key } = JSON.parse(readFileSync("extension/id.json", "utf8"));
+const version = JSON.parse(readFileSync("package.json", "utf8")).version;
+for (const browser of ["chromium", "firefox", "safari"]) {
+  const dest = "src-tauri/extensions/" + browser;
+  mkdirSync(dest, { recursive: true });
+  await build({
+    entryPoints: ["extension/popup.tsx", "extension/background.ts"],
+    bundle: true,
+    outdir: dest,
+    format: "iife",
+    target: ["chrome111", "firefox128", "safari17"],
+    minify: true,
+    legalComments: "inline",
+  });
+  for (const name of ["popup.html", "popup.css"])
+    copyFileSync("extension/" + name, dest + "/" + name);
+  copyFileSync("src-tauri/icons/128x128.png", dest + "/icon.png");
+  const manifest = {
+    manifest_version: 3,
+    name: "Winarter",
+    version,
+    description: "按域名设置代理或直连，通过本机 Winarter 后台应用分流规则。",
+    permissions: [
+      "activeTab",
+      "nativeMessaging",
+      "storage",
+      "alarms",
+      "declarativeNetRequest",
+    ],
+    optional_permissions: ["tabs"],
+    background:
+      browser === "chromium"
+        ? { service_worker: "background.js" }
+        : { scripts: ["background.js"] },
+    action: { default_popup: "popup.html", default_title: "Winarter" },
+    icons: { 128: "icon.png" },
+  };
+  if (browser === "chromium") manifest.key = key;
+  if (browser === "firefox")
+    manifest.browser_specific_settings = {
+      gecko: { id: "winarter@winarter.local", strict_min_version: "128.0" },
+    };
+  writeFileSync(dest + "/manifest.json", JSON.stringify(manifest, null, 2));
+}

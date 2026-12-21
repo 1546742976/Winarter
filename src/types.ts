@@ -1,0 +1,156 @@
+export type Action = "direct" | "proxy" | "follow" | "named" | "block";
+export type Rule = {
+  id: string;
+  domain: string;
+  app: string;
+  action: Action;
+  target: string;
+  backup: string;
+  exact: boolean;
+  disabled: boolean;
+};
+export type Policy = {
+  rules: Rule[];
+  manual: boolean;
+  appsFirst: boolean;
+  defaultProxy: string;
+  lastResort: Action;
+  protect: boolean;
+  history: boolean;
+};
+export type AppInfo = {
+  name: string;
+  path: string;
+  running: boolean;
+  online: boolean;
+  installed: boolean;
+};
+export type Connection = {
+  id: string;
+  host: string;
+  app: string;
+  chain: string[];
+  download: number;
+  upload: number;
+  rule: string;
+};
+export type Conflict = { index: number; by: number; same: boolean };
+export type State = {
+  policy: Policy;
+  rev: number;
+  linked: boolean;
+  online: boolean;
+  applied: boolean;
+  mode: string;
+  version: string;
+  targets: string[];
+  warnings: string[];
+  fault: string;
+  guard: string;
+  speed: number[];
+  totals: number[];
+  connections: Connection[];
+  connectionCount: number;
+  history: string[];
+  tabs: string[];
+  browsers: number;
+  conflicts: Conflict[];
+};
+export const blank: State = {
+  policy: {
+    rules: [],
+    manual: false,
+    appsFirst: false,
+    defaultProxy: "",
+    lastResort: "block",
+    protect: true,
+    history: false,
+  },
+  rev: 0,
+  linked: false,
+  online: false,
+  applied: false,
+  mode: "",
+  version: "",
+  targets: [],
+  warnings: [],
+  fault: "",
+  guard: "等待接入",
+  speed: [0, 0],
+  totals: [0, 0],
+  connections: [],
+  connectionCount: 0,
+  history: [],
+  tabs: [],
+  browsers: 0,
+  conflicts: [],
+};
+export const base = (s: string) => s.split(/[/\\]/).pop() || "";
+export const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+export const appMatch = (rule: string, value: string) =>
+  !rule || eq(rule, value) || eq(rule, base(value));
+export const hostMatch = (r: Rule, h: string) =>
+  !r.domain || h === r.domain || (!r.exact && h.endsWith("." + r.domain));
+export const matches = (r: Rule, c: Connection) =>
+  !r.disabled && appMatch(r.app, c.app) && hostMatch(r, c.host);
+export function fresh(domain = "", app = ""): Rule {
+  return {
+    id: crypto.randomUUID(),
+    domain,
+    app,
+    action: "proxy",
+    target: "",
+    backup: "",
+    exact: false,
+    disabled: false,
+  };
+}
+export const label = (r?: Rule) =>
+  !r
+    ? "未设置"
+    : r.disabled
+      ? "已停用"
+      : r.action === "named"
+        ? r.target
+        : {
+            proxy: "默认代理",
+            direct: "直连",
+            block: "阻断",
+            follow: "跟随 Clash",
+          }[r.action];
+export const title = (r: Rule) =>
+  [r.domain, base(r.app)].filter(Boolean).join(" · ");
+export const route = (c: Connection) =>
+  c.chain?.[0] === "DIRECT" ? "直连" : c.chain?.[0] || "未知";
+export function observed(list: Connection[]) {
+  const names = [...new Set(list.map(route))];
+  return !names.length
+    ? "未观察到"
+    : names.length === 1
+      ? names[0]
+      : "多条路径";
+}
+export const size = (bytes: number) => {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (bytes >= 1024 && i < 4) {
+    bytes /= 1024;
+    i++;
+  }
+  return (i ? bytes.toFixed(1) : bytes.toFixed(0)) + " " + units[i];
+};
+export function normalizeSite(input: string) {
+  const s = input.trim();
+  if (!s) return "";
+  const u = new URL(s.includes("://") ? s : "https://" + s);
+  if (
+    !["http:", "https:"].includes(u.protocol) ||
+    u.username ||
+    u.password ||
+    !u.hostname ||
+    /^[\d.]+$/.test(u.hostname) ||
+    u.hostname.includes(":")
+  )
+    throw Error("请填写网站域名或网页地址");
+  return u.hostname.replace(/\.$/, "");
+}

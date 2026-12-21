@@ -1,0 +1,344 @@
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+
+pub const KEY: &str = "winarter-v1";
+pub const ENTRY: &str = "SUB-RULE,(DST-PORT,1-65535),winarter-v1";
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Action {
+    Proxy,
+    Direct,
+    Follow,
+    Named,
+    Block,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Rule {
+    pub id: String,
+    pub domain: String,
+    pub app: String,
+    pub action: Action,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub backup: String,
+    #[serde(default)]
+    pub exact: bool,
+    #[serde(default)]
+    pub disabled: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Policy {
+    pub rules: Vec<Rule>,
+    pub manual: bool,
+    pub apps_first: bool,
+    pub default_proxy: String,
+    pub last_resort: Action,
+    pub protect: bool,
+    pub history: bool,
+}
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            rules: vec![],
+            manual: false,
+            apps_first: false,
+            default_proxy: String::new(),
+            last_resort: Action::Block,
+            protect: true,
+            history: false,
+        }
+    }
+}
+pub fn domain(input: &str) -> Result<String> {
+    let s = input.trim();
+    if s.is_empty() {
+        return Ok(String::new());
+    }
+    let u = url::Url::parse(&if s.contains("://") {
+        s.to_owned()
+    } else {
+        format!("https://{s}")
+    })
+    .context("网址无效")?;
+    ensure!(
+        matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none(),
+        "只接受 HTTP(S) 网站或域名"
+    );
+    let h = u
+        .domain()
+        .context("请输入域名，不能使用 IP 地址")?
+        .trim_end_matches('.')
+        .to_lowercase();
+    ensure!(
+        h.len() <= 253
+            && h.split('.').all(|x| !x.is_empty()
+                && x.len() <= 63
+                && !x.starts_with('-')
+                && !x.ends_with('-')
+                && x.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+        "域名无效"
+    );
+    Ok(h)
+}
+pub fn safe(s: &str) -> bool {
+    s.len() <= 1024 && s.trim() == s && !s.chars().any(|c| c.is_control() || c == ',')
+}
+pub fn basename(s: &str) -> &str {
+    s.rsplit(['\\', '/']).next().unwrap_or(s)
+}
+fn app_covers(p: &str, v: &str) -> bool {
+    p.is_empty()
+        || (!v.is_empty() && (p.eq_ignore_ascii_case(v) || p.eq_ignore_ascii_case(basename(v))))
+}
+fn host_covers(p: &str, h: &str, exact: bool) -> bool {
+    p.is_empty() || p == h || (!exact && h.strip_suffix(p).is_some_and(|x| x.ends_with('.')))
+}
+impl Rule {
+    pub fn matches(&self, app: &str, host: &str) -> bool {
+        !self.disabled && app_covers(&self.app, app) && host_covers(&self.domain, host, self.exact)
+    }
+    fn covers(&self, b: &Rule) -> bool {
+        self.matches(&b.app, &b.domain) && (!self.exact || b.exact || self.domain.is_empty())
+    }
+    pub fn condition(&self) -> String {
+        let process = if self.app.contains(['\\', '/']) {
+            "PROCESS-PATH"
+        } else {
+            "PROCESS-NAME"
+        };
+        let host = if self.exact {
+            "DOMAIN"
+        } else {
+            "DOMAIN-SUFFIX"
+        };
+        match (self.domain.is_empty(), self.app.is_empty()) {
+            (true, _) => format!("{process},{}", self.app),
+            (_, true) => format!("{host},{}", self.domain),
+            _ => format!("AND,(({process},{}),({host},{}))", self.app, self.domain),
+        }
+    }
+}
+impl Policy {
+    pub fn normalize(&mut self) -> Result<()> {
+        ensure!(self.rules.len() <= 4096, "规则过多");
+        ensure!(
+            safe(&self.default_proxy)
+                && matches!(
+                    self.last_resort,
+                    Action::Follow | Action::Block | Action::Direct
+                ),
+            "备用策略不合法"
+        );
+        let mut ids = HashSet::new();
+        for r in &mut self.rules {
+            r.app = r.app.trim().to_owned();
+            r.domain = domain(&r.domain)?;
+            ensure!(
+                !r.id.is_empty() && safe(&r.id) && ids.insert(r.id.clone()),
+                "重复或空规则 ID"
+            );
+            ensure!(
+                !r.app.is_empty() || !r.domain.is_empty(),
+                "请指定应用或网站"
+            );
+            ensure!(
+                safe(&r.app)
+                    && !r.app.contains(['(', ')', '*', '?'])
+                    && safe(&r.target)
+                    && safe(&r.backup),
+                "应用路径含特殊符号或策略名称无效"
+            );
+            ensure!(
+                r.action != Action::Named || !r.target.is_empty(),
+                "请选择节点或策略组"
+            );
+            if r.domain.is_empty() {
+                r.exact = false
+            }
+        }
+        if !self.manual {
+            self.rules.sort_by_key(|r| {
+                (
+                    (r.domain.is_empty() != self.apps_first),
+                    std::cmp::Reverse(r.domain.matches('.').count()),
+                    !r.exact,
+                    r.app.is_empty(),
+                    !r.app.contains(['\\', '/']),
+                )
+            });
+        }
+        Ok(())
+    }
+    pub fn conflicts(&self) -> Value {
+        let mut out = vec![];
+        for (i, r) in self.rules.iter().enumerate() {
+            if r.disabled {
+                continue;
+            }
+            if let Some((j, a)) = self.rules[..i]
+                .iter()
+                .enumerate()
+                .find(|(_, a)| a.covers(r))
+            {
+                out.push(json!({"index":i,"by":j,"same":r.covers(a)}));
+            }
+        }
+        json!(out)
+    }
+    pub fn fix(&mut self) {
+        // Move a more specific exception above the first broader match. Keep equal entries disabled for recovery.
+        let mut sorted: Vec<Rule> = vec![];
+        for mut r in std::mem::take(&mut self.rules) {
+            if !r.disabled {
+                if sorted.iter().any(|a| a.covers(&r) && r.covers(a)) {
+                    r.disabled = true
+                } else if let Some(i) = sorted.iter().position(|a| a.covers(&r)) {
+                    sorted.insert(i, r);
+                    continue;
+                }
+            }
+            sorted.push(r);
+        }
+        self.rules = sorted;
+        self.manual = true;
+    }
+    pub fn compile(
+        &self,
+        available: Option<&HashSet<String>>,
+    ) -> Result<(Vec<String>, Vec<String>)> {
+        let mut lines = vec![];
+        let mut warnings = vec![];
+        let last = match self.last_resort {
+            Action::Direct => "DIRECT",
+            Action::Follow => "PASS",
+            _ => "REJECT",
+        };
+        for r in self.rules.iter().filter(|r| !r.disabled) {
+            let target = match r.action {
+                Action::Direct => "DIRECT",
+                Action::Follow => "PASS",
+                Action::Block => "REJECT",
+                Action::Named | Action::Proxy => {
+                    let preferred = if r.action == Action::Named {
+                        &r.target
+                    } else {
+                        &self.default_proxy
+                    };
+                    if preferred.is_empty() && available.is_none() {
+                        bail!("请先设置默认代理策略组")
+                    }
+                    let candidate = [preferred, &r.backup, &self.default_proxy]
+                        .into_iter()
+                        .map(String::as_str)
+                        .find(|s| {
+                            !s.is_empty()
+                                && !matches!(
+                                    *s,
+                                    "DIRECT"
+                                        | "REJECT"
+                                        | "PASS"
+                                        | "PASS-RULE"
+                                        | "GLOBAL"
+                                        | "COMPATIBLE"
+                                )
+                                && available.is_none_or(|a| a.contains(*s))
+                        })
+                        .unwrap_or(last);
+                    if candidate != preferred {
+                        warnings.push(format!(
+                            "{} {}：{} 不可用，改用 {}",
+                            r.app, r.domain, preferred, candidate
+                        ))
+                    }
+                    candidate
+                }
+            };
+            lines.push(format!("{},{target}", r.condition()));
+        }
+        Ok((lines, warnings))
+    }
+    pub fn export(&self) -> Result<String> {
+        let (lines, _) = self.compile(None)?;
+        Ok(serde_yaml::to_string(
+            &json!({"rules":if lines.is_empty(){vec![]}else{vec![ENTRY]},"sub-rules":{(KEY):lines}}),
+        )?)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn rule(id: &str, app: &str, host: &str) -> Rule {
+        Rule {
+            id: id.into(),
+            app: app.into(),
+            domain: host.into(),
+            action: Action::Proxy,
+            target: String::new(),
+            backup: String::new(),
+            exact: false,
+            disabled: false,
+        }
+    }
+    #[test]
+    fn sanitize() {
+        assert_eq!(
+            domain(" https://GitHub.com:443/x?q=s#y ").unwrap(),
+            "github.com"
+        );
+        for s in [
+            "ftp://host",
+            "a,b",
+            "https://a@evil.org",
+            "127.0.0.1",
+            "*.cn",
+            "http://",
+        ] {
+            assert!(domain(s).is_err(), "{s}");
+        }
+    }
+    #[test]
+    fn priority() {
+        let mut p = Policy {
+            rules: vec![
+                rule("a", "chrome.exe", ""),
+                rule("b", "", "github.com"),
+                rule("c", "", "docs.github.com"),
+                rule("d", "edge.exe", "github.com"),
+            ],
+            ..Default::default()
+        };
+        p.normalize().unwrap();
+        assert_eq!(
+            p.rules.iter().map(|r| r.id.as_str()).collect::<String>(),
+            "cdba"
+        );
+        assert!(!p.rules[2].matches("", "notgithub.com"));
+        p.apps_first = true;
+        p.normalize().unwrap();
+        assert!(p.rules[0].matches(r"C:\Chrome.exe", ""));
+        p.manual = true;
+        p.rules.reverse();
+        p.fix();
+        assert_eq!(p.conflicts(), json!([]));
+    }
+    #[test]
+    fn fallback() {
+        let mut p = Policy {
+            default_proxy: "Auto".into(),
+            rules: vec![rule("1", "", "site.org")],
+            ..Default::default()
+        };
+        p.rules[0].action = Action::Named;
+        p.rules[0].target = "missing".into();
+        assert_eq!(
+            p.compile(Some(&HashSet::new())).unwrap().0[0],
+            "DOMAIN-SUFFIX,site.org,REJECT"
+        );
+        assert!(p.compile(Some(&HashSet::from(["Auto".into()]))).unwrap().0[0].ends_with(",Auto"));
+    }
+}

@@ -1,0 +1,211 @@
+import { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { normalizeSite, fresh, label, base, type Rule } from "../src/types";
+type Info = {
+  site: string;
+  applied: boolean;
+  rev: number;
+  exe: string;
+  rule: Rule | null;
+  actual: string[][];
+  targets: string[];
+  defaultProxy: string;
+  error?: string;
+  warnings: number;
+};
+function Popup() {
+  const [info, setInfo] = useState<Info>(),
+    [status, notify] = useState(""),
+    [access, setAccess] = useState(false),
+    [pending, setPending] = useState(false),
+    [rule, setRule] = useState<Rule>(() => fresh()),
+    [browser, choose] = useState("");
+  async function send(kind: string, patch?: Partial<Rule>) {
+    setPending(true);
+    notify("");
+    try {
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      let domain = "";
+      if (!["open", "clear"].includes(kind)) {
+        if (!tab?.url || !/^https?:\/\//i.test(tab.url) || tab.incognito)
+          throw Error("请先打开普通网页。");
+        domain = normalizeSite(tab.url);
+        if (kind !== "get" && domain !== info?.site)
+          throw Error("标签已变化，请重新打开扩展。");
+      }
+      const data: Info = await chrome.runtime.sendMessage({
+        kind,
+        domain,
+        rev: info?.rev,
+        rule: { ...rule, ...patch, domain, disabled: false },
+      });
+      if (data?.error) throw Error(data.error);
+      if (kind === "open" || kind === "clear") {
+        notify(
+          kind === "open"
+            ? "已请求打开桌面端"
+            : "已清理当前阻断，后台仍可重新下发",
+        );
+        return;
+      }
+      setInfo(data);
+      setRule(data.rule?.domain ? { ...data.rule, domain } : fresh(domain));
+      if (kind !== "get")
+        notify(
+          data.applied ? "已加载，新连接将按规则分流" : "请检查 Clash 状态",
+        );
+    } catch (e) {
+      notify(String(e).replace(/^Error: /, ""));
+    } finally {
+      setPending(false);
+    }
+  }
+  useEffect(() => {
+    send("get");
+    chrome.permissions.contains({ permissions: ["tabs"] }).then(setAccess);
+    chrome.storage.local
+      .get("browser")
+      .then((x) => choose(String(x.browser || "")));
+  }, []);
+  const disabled = !info?.applied || pending;
+  return (
+    <>
+      <header>
+        <b>Winarter</b>
+        <button onClick={() => send("open")}>桌面端 ↗</button>
+      </header>
+      <h2>{info?.site || "当前网站"}</h2>
+      {info && (
+        <>
+          <p>
+            命中策略　{info.rule ? label(info.rule) : "Clash 原规则"}{" "}
+            {info.rule?.domain && info.rule.domain !== info.site
+              ? " · 继承 " + info.rule.domain
+              : ""}
+          </p>
+          <p>实际连接　{info.actual[0]?.join(" ← ") || "未观察到"}</p>
+          {!info.applied && <p>请在桌面端接入 Clash。</p>}
+          <div className="buttons">
+            {(["proxy", "direct", "follow"] as const).map((k, i) => (
+              <button
+                disabled={disabled}
+                aria-pressed={info.rule?.action === k}
+                key={k}
+                onClick={() => send("set", { action: k })}
+              >
+                {["代理", "直连", "跟随 Clash"][i]}
+              </button>
+            ))}
+          </div>
+          <label>
+            生效范围
+            <select
+              value={rule.app}
+              onChange={(e) => setRule({ ...rule, app: e.target.value })}
+            >
+              <option value="">所有应用</option>
+              <option value={info.exe}>当前浏览器 · {info.exe}</option>
+              {rule.app && rule.app !== info.exe && (
+                <option value={rule.app}>{base(rule.app)}</option>
+              )}
+            </select>
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={!rule.exact}
+              onChange={(e) => setRule({ ...rule, exact: !e.target.checked })}
+            />
+            包含子域名
+          </label>
+          <label>
+            节点 / 策略组
+            <select
+              value={rule.action === "named" ? rule.target : ""}
+              onChange={(e) =>
+                setRule({ ...rule, target: e.target.value, action: "named" })
+              }
+            >
+              <option value="" disabled>
+                选择策略组或节点
+              </option>
+              {info.targets.map((n) => (
+                <option key={n}>{n}</option>
+              ))}
+            </select>
+          </label>
+          <div className="buttons">
+            <button disabled={disabled} onClick={() => send("set")}>
+              保存设置
+            </button>
+            <button
+              disabled={disabled || info.rule?.domain !== info.site}
+              onClick={() => send("remove")}
+            >
+              取消设置
+            </button>
+          </div>
+        </>
+      )}
+      {status && <div role="status">{status}</div>}
+      <footer>
+        <label>
+          <input
+            type="checkbox"
+            checked={access}
+            onChange={async (e) => {
+              try {
+                if (e.target.checked)
+                  setAccess(
+                    await chrome.permissions.request({ permissions: ["tabs"] }),
+                  );
+                else if (
+                  await chrome.permissions.remove({ permissions: ["tabs"] })
+                )
+                  setAccess(false);
+              } catch {
+                notify("请在浏览器设置中检查权限");
+              }
+            }}
+          />
+          共享普通标签页域名给桌面端
+        </label>
+        <details>
+          <summary>更多选项</summary>
+          <label>
+            浏览器识别
+            <select
+              value={browser}
+              onChange={async (e) => {
+                const name = e.target.value;
+                await chrome.storage.local.set({ browser: name });
+                choose(name);
+                await send("get");
+              }}
+            >
+              {[
+                "",
+                "chrome",
+                "edge",
+                "firefox",
+                "brave",
+                "opera",
+                "vivaldi",
+                "safari",
+              ].map((n) => (
+                <option key={n} value={n}>
+                  {n || "自动"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button onClick={() => send("clear")}>解除扩展残留阻断</button>
+        </details>
+      </footer>
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(<Popup />);

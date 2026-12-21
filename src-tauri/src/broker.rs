@@ -1,0 +1,174 @@
+use crate::{discovery, engine::Engine, http, storage};
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{Read, Write},
+    net::SocketAddr,
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+#[derive(Serialize, Deserialize, Default)]
+struct Endpoint {
+    port: u16,
+    token: String,
+}
+pub fn hidden(exe: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd
+}
+pub fn single(name: &str) -> Result<fs::File> {
+    let dir = storage::home()?;
+    fs::create_dir_all(&dir)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(name))?;
+    fs2::FileExt::try_lock_exclusive(&lock).context("已经运行")?;
+    Ok(lock)
+}
+fn send(req: &Value) -> Result<Value> {
+    let ep: Endpoint = storage::load("service.json")?;
+    ensure!(ep.port > 0 && ep.token.len() >= 32, "服务未运行");
+    let c = http::tcp(SocketAddr::from(([127, 0, 0, 1], ep.port)))?;
+    c.set_read_timeout(Some(Duration::from_secs(50)))?;
+    let mut res = http::request(Box::new(c), &ep.token, "POST", "/rpc", Some(req))?;
+    if let Some(e) = res["error"].as_str() {
+        bail!("{e}")
+    }
+    Ok(res["data"].take())
+}
+pub fn call(req: &Value) -> Result<Value> {
+    if req["op"] == "apps" {
+        return Ok(json!(discovery::discover()));
+    }
+    send(req)
+}
+pub fn start() -> Result<()> {
+    if send(&json!({"op":"ping"})).is_ok() {
+        return Ok(());
+    }
+    hidden(std::env::current_exe()?).arg("--worker").spawn()?;
+    for _ in 0..80 {
+        std::thread::sleep(Duration::from_millis(100));
+        if send(&json!({"op":"ping"})).is_ok() {
+            return Ok(());
+        }
+    }
+    bail!("后台启动失败，请检查本地配置或服务状态")
+}
+pub fn serve() -> Result<()> {
+    let _lock = single("worker.lock")?;
+    let mut engine = Engine::start()?;
+    engine.tick();
+    let server =
+        tiny_http::Server::http("127.0.0.1:0").map_err(|_| anyhow::anyhow!("本机接口不可用"))?;
+    let endpoint = Endpoint {
+        port: server.server_addr().to_ip().unwrap().port(),
+        token: Uuid::new_v4().to_string() + &Uuid::new_v4().to_string(),
+    };
+    storage::save("service.json", &endpoint)?;
+    let auth = format!("Bearer {}", endpoint.token);
+    let engine = Arc::new(Mutex::new(engine));
+    let exit = Arc::new(AtomicBool::new(false));
+    let mon = engine.clone();
+    let stop = exit.clone();
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1100));
+            if let Ok(mut s) = mon.lock() {
+                if !s.exiting {
+                    s.tick()
+                }
+            }
+        }
+    });
+    while !exit.load(Ordering::Relaxed) {
+        let Some(mut request) = server.recv_timeout(Duration::from_millis(800))? else {
+            continue;
+        };
+        if request.method() != &tiny_http::Method::Post
+            || request.url() != "/rpc"
+            || request.body_length().is_none_or(|n| n > 2_000_000)
+            || request.headers().iter().any(|h| h.field.equiv("Origin"))
+            || !request
+                .headers()
+                .iter()
+                .any(|h| h.field.equiv("Authorization") && h.value.as_str() == auth)
+        {
+            let _ = request.respond(tiny_http::Response::empty(403));
+            continue;
+        }
+        let result = (|| -> Result<Value> {
+            let data: Value = serde_json::from_reader(request.as_reader().take(2_000_001))?;
+            if data["op"] == "ping" {
+                return Ok(json!(true));
+            }
+            let mut e = engine.lock().map_err(|_| anyhow::anyhow!("后台状态异常"))?;
+            let result = e.handle(data);
+            if e.exiting {
+                exit.store(true, Ordering::Relaxed)
+            }
+            result
+        })();
+        let body = match result {
+            Ok(data) => json!({"data":data}),
+            Err(e) => json!({"error":e.to_string()}),
+        };
+        let _ = request.respond(
+            tiny_http::Response::from_string(body.to_string()).with_header(
+                tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap(),
+            ),
+        );
+    }
+    let _ = fs::remove_file(storage::home()?.join("service.json"));
+    Ok(())
+}
+pub fn native() -> Result<()> {
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    let mut last_open = None::<Instant>;
+    loop {
+        let mut length = [0; 4];
+        if input.read_exact(&mut length).is_err() {
+            break;
+        }
+        let n = u32::from_le_bytes(length) as usize;
+        ensure!(n <= 512 * 1024, "请求过大");
+        let mut bytes = vec![0; n];
+        input.read_exact(&mut bytes)?;
+        let mut data: Value = serde_json::from_slice(&bytes)?;
+        ensure!(data.is_object(), "消息无效");
+        data["op"] = json!("extension");
+        let reply = if data["kind"] == "open" {
+            if last_open.is_none_or(|t| t.elapsed().as_secs() > 2) {
+                hidden(std::env::current_exe()?).spawn()?;
+                last_open = Some(Instant::now())
+            }
+            json!({"ok":true})
+        } else {
+            send(&data).unwrap_or_else(|e| json!({"error":e.to_string()}))
+        };
+        let mut msg = serde_json::to_vec(&reply)?;
+        if msg.len() > 990_000 {
+            msg = serde_json::to_vec(&json!({"error":"响应过大，请在桌面端操作"}))?
+        }
+        output.write_all(&(msg.len() as u32).to_le_bytes())?;
+        output.write_all(&msg)?;
+        output.flush()?;
+    }
+    Ok(())
+}

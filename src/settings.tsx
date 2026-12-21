@@ -1,0 +1,368 @@
+import { useState, useEffect, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, ExternalLink, RefreshCw } from "lucide-react";
+import { useApp } from "./store";
+import { Trend } from "./dashboard";
+import { base, size, type Action } from "./types";
+import { rpc, frame } from "./api";
+import pkg from "../package.json";
+function Setting({
+  name,
+  description,
+  children,
+}: {
+  name: string;
+  description: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="setting">
+      <div>
+        <h3>{name}</h3>
+        <p>{description}</p>
+      </div>
+      <div className="flex wrap">{children}</div>
+    </div>
+  );
+}
+export function Options({ guard }: { guard: boolean }) {
+  const { state, run, confirm, change, refresh, navigate, save, tell, say } =
+      useApp(),
+    p = state.policy;
+  const [proxy, setProxy] = useState(p.defaultProxy);
+  const [system, setSystem] = useState({
+    autostart: false,
+    verge: false,
+    platform: "",
+  });
+  useEffect(() => {
+    rpc<typeof system>("options").then(setSystem).catch(say);
+  }, []);
+  useEffect(() => setProxy(p.defaultProxy), [p.defaultProxy]);
+  const task = (op: string, fields: object, message: string) =>
+    run(async () => {
+      await rpc(op, fields);
+      tell(message);
+    });
+  function guardSetup(remove = false) {
+    confirm(
+      remove ? "卸载保护服务？" : "安装系统保护服务？",
+      remove
+        ? "停止 Winarter Guard，释放本程序的动态过滤规则。"
+        : "Windows 将请求管理员授权。服务用于在内核失效时阻断受保护应用的外连。操作只影响当前授权用户，始终允许本机回环连接。",
+      remove ? "卸载" : "继续授权",
+      () =>
+        task(
+          "guard",
+          { remove },
+          remove ? "已卸载保护服务" : "已安装，正在等待服务状态",
+        ),
+    );
+  }
+  if (guard)
+    return (
+      <>
+        <div className="heading">
+          <h1>安全保护</h1>
+          <span className="chip">{state.guard}</span>
+        </div>
+        <section className="panel settings">
+          <Setting
+            name="系统级断网保护"
+            description="默认启用。需安装 Windows 保护服务，完成 Clash 接入后生效。仅对按完整程序路径设置的代理应用生效。"
+          >
+            <button
+              onClick={() =>
+                p.protect
+                  ? confirm(
+                      "关闭断网保护？",
+                      "代理异常时将无法阻止应用直连。",
+                      "关闭保护",
+                      () => save({ ...p, protect: false }),
+                    )
+                  : save({ ...p, protect: true })
+              }
+            >
+              {p.protect ? "关闭保护" : "开启保护"}
+            </button>
+          </Setting>
+          <Setting
+            name="Windows 保护服务"
+            description="安装或卸载时需要管理员授权。后台停止心跳后会释放过滤，保护并非永久锁网。"
+          >
+            <button
+              disabled={system.platform !== "windows"}
+              onClick={() => guardSetup()}
+            >
+              安装服务
+            </button>
+            <button
+              disabled={system.platform !== "windows"}
+              onClick={() => guardSetup(true)}
+            >
+              卸载
+            </button>
+          </Setting>
+          <Setting
+            name="指定策略失效"
+            description="优先使用该规则的备用策略，再尝试默认代理。依赖 Clash 上报的可用状态。"
+          >
+            <button onClick={() => navigate("规则管理")}>检查规则</button>
+          </Setting>
+          <Setting
+            name="所有备用均不可用"
+            description="阻断只针对受影响的规则。直连或跟随 Clash 可能暴露真实网络地址。"
+          >
+            <select
+              aria-label="最终处理"
+              value={p.lastResort}
+              onChange={(e) => {
+                const lastResort = e.target.value as Action;
+                const go = () => save({ ...p, lastResort });
+                if (lastResort === "block") go();
+                else
+                  confirm(
+                    "更改最终处理方式？",
+                    "所有代理失效时可能直接联网。",
+                    "确认更改",
+                    go,
+                  );
+              }}
+            >
+              <option value="block">阻断并提醒</option>
+              <option value="follow">跟随 Clash</option>
+              <option value="direct">直连</option>
+            </select>
+          </Setting>
+        </section>
+        <section className="panel explain">
+          <h3>保护范围</h3>
+          <p>
+            Clash
+            内核失联时，已授权的扩展会尽量只阻止目标网站的新请求。已有连接、后台进程、未安装扩展的浏览器及故障检测期间的访问存在保护缺口。域名规则不会自动阻断整个浏览器。
+          </p>
+          <p>
+            网络监控只反映内核能看到的连接。请在 Clash
+            中启用规则模式，检查系统代理或 TUN 是否已接管目标应用。
+          </p>
+        </section>
+      </>
+    );
+  return (
+    <>
+      <div className="heading">
+        <h1>设置</h1>
+        <small>Winarter v{pkg.version}</small>
+        <button className="push" onClick={() => refresh(true)}>
+          <RefreshCw size={15} />
+          重新检测
+        </button>
+      </div>
+      <h2 className="sectionTitle">Clash Verge Rev</h2>
+      <section className="panel settings">
+        <Setting
+          name={
+            state.linked
+              ? "已接入当前配置"
+              : state.online
+                ? "检测到运行中的内核"
+                : system.verge
+                  ? "检测到本机配置"
+                  : "未找到运行配置"
+          }
+          description={
+            state.online
+              ? "Mihomo " + state.version + " · " + state.mode + " 模式"
+              : "请先打开 Clash Verge Rev 并选择订阅。优先通过本机管道连接，或开启带密钥的 127.0.0.1 控制接口。"
+          }
+        >
+          {state.linked ? (
+            <button
+              onClick={() =>
+                confirm(
+                  "解除接入？",
+                  "恢复接入前的订阅脚本和原有规则。保留本地规则库。",
+                  "恢复并解除",
+                  () => change("unlink", {}, "已恢复原有配置"),
+                )
+              }
+            >
+              解除接入
+            </button>
+          ) : (
+            <button
+              className="primary"
+              disabled={!state.online || proxy !== p.defaultProxy}
+              onClick={() =>
+                confirm(
+                  "接入当前订阅？",
+                  "先备份当前订阅的扩展脚本，再添加 Winarter 规则并重新加载内核。原有规则继续保留。首次接入可能短暂影响网络。",
+                  "备份并接入",
+                  () => change("link", {}, "已完成配置接入"),
+                )
+              }
+            >
+              备份并接入
+            </button>
+          )}
+        </Setting>
+        <Setting
+          name="默认代理"
+          description="选择已有策略组或节点。若选中的策略组实际指向直连，Winarter 会按失效处理。"
+        >
+          <input
+            list="targets"
+            placeholder="输入或选择名称"
+            value={proxy}
+            onChange={(e) => setProxy(e.target.value)}
+          />
+          <button
+            disabled={!proxy.trim() || proxy === p.defaultProxy}
+            onClick={() => save({ ...p, defaultProxy: proxy.trim() })}
+          >
+            保存
+          </button>
+        </Setting>
+        <Setting
+          name="导出分流规则"
+          description="导出 Mihomo YAML 片段至下载目录。导入前核对目标客户端的策略组名称与子规则支持。"
+        >
+          <button
+            onClick={() =>
+              run(async () =>
+                tell("已导出 " + (await rpc<string>("exportFile"))),
+              )
+            }
+          >
+            导出规则
+          </button>
+        </Setting>
+      </section>
+      <h2 className="sectionTitle">浏览器扩展</h2>
+      <section className="panel settings">
+        <Setting
+          name="本机通信"
+          description="先注册本机通信，再在浏览器扩展页加载 chromium 文件夹。Firefox 使用 firefox 文件夹。扩展不读取 Clash 密钥。"
+        >
+          <button
+            onClick={() =>
+              task("register", { on: true }, "已注册，请打开扩展目录并加载扩展")
+            }
+          >
+            注册通信
+          </button>
+          <button onClick={() => task("extensions", {}, "已打开扩展目录")}>
+            扩展目录
+            <ExternalLink size={14} />
+          </button>
+          <button onClick={() => task("register", { on: false }, "已取消注册")}>
+            取消注册
+          </button>
+        </Setting>
+      </section>
+      <h2 className="sectionTitle">后台与隐私</h2>
+      <section className="panel settings">
+        <Setting
+          name="登录后启动后台"
+          description="不弹出主窗口。退出桌面界面仍保留后台服务。"
+        >
+          <button
+            onClick={() =>
+              run(async () => {
+                const v = await rpc<boolean>("autostart", {
+                  on: !system.autostart,
+                });
+                setSystem({ ...system, autostart: v });
+              })
+            }
+          >
+            {system.autostart ? "已开启 · 关闭" : "开启自启"}
+          </button>
+        </Setting>
+        <Setting
+          name="本地联网历史"
+          description="默认只保存在内存中。开启后最多保存 500 个域名，可能包含无痕访问，不保存完整网址。关闭时清空历史。"
+        >
+          <button
+            onClick={() =>
+              confirm(
+                p.history ? "关闭并清空历史？" : "开启本地历史？",
+                "仅保存域名，网络层无法区分无痕访问。",
+                "确定",
+                () => save({ ...p, history: !p.history }),
+              )
+            }
+          >
+            {p.history ? "关闭历史" : "开启历史"}
+          </button>
+          <button onClick={() => change("clearHistory", {}, "历史已清空")}>
+            立即清空
+          </button>
+        </Setting>
+        <Setting
+          name="退出 Winarter"
+          description="完全退出将停止后台监控，解除本程序的动态保护，已加载的分流规则仍保留。"
+        >
+          <button onClick={() => frame("quit")}>仅退出界面</button>
+          <button
+            onClick={() =>
+              confirm(
+                "完全退出？",
+                "后台监控、系统保护和扩展联动将停止。",
+                "完全退出",
+                () => frame("shutdown"),
+              )
+            }
+          >
+            完全退出
+          </button>
+        </Setting>
+      </section>
+    </>
+  );
+}
+export function Monitor() {
+  const { state, query } = useApp();
+  const list = state.connections.filter((c) =>
+    (c.app + " " + c.host + " " + c.chain?.join(" "))
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  );
+  return (
+    <>
+      <div className="heading">
+        <h1>网络监控</h1>
+        <small>{state.connectionCount} 条活跃连接</small>
+        <span className="push flex">
+          <ArrowDown size={16} />
+          {size(state.speed[0])}/s <ArrowUp size={16} />
+          {size(state.speed[1])}/s
+        </span>
+      </div>
+      <Trend />
+      <p className="muted">
+        仅显示内核观察到的连接，最多展示 1000 条。短连接可能未被采集。
+      </p>
+      <section className="monitor">
+        <div className="header">
+          <span>应用</span>
+          <span>目标域名</span>
+          <span>连接路径</span>
+          <span>下载</span>
+          <span>上传</span>
+        </div>
+        {list.map((c) => (
+          <div key={c.id}>
+            <span title={c.app}>{base(c.app) || "未知应用"}</span>
+            <span title={c.host}>{c.host || "域名未知"}</span>
+            <span title={c.chain?.join(" ← ")}>
+              {c.chain?.join(" ← ") || "未观察到"}
+            </span>
+            <span>{size(c.download)}</span>
+            <span>{size(c.upload)}</span>
+          </div>
+        ))}
+        {!list.length && <div className="empty">暂无匹配连接</div>}
+      </section>
+    </>
+  );
+}

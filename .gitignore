@@ -1,0 +1,12 @@
+.dev/
+node_modules/
+dist/
+target/
+src-tauri/gen/
+release/
+*.log
+src-tauri/extensions/
+*.local
+.DS_Store
+.env*
+.screens/

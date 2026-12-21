@@ -1,0 +1,459 @@
+use crate::{
+    discovery,
+    http::Controller,
+    rules::*,
+    storage,
+    verge::{self, Applied, Link},
+};
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Db {
+    policy: Policy,
+    rev: u64,
+    link: Option<Link>,
+    #[serde(default)]
+    lines: Vec<String>,
+}
+#[derive(Default)]
+pub struct Engine {
+    db: Db,
+    api: Option<Controller>,
+    online: bool,
+    mode: String,
+    version: String,
+    names: Vec<String>,
+    available: HashSet<String>,
+    alerts: Vec<String>,
+    conns: Vec<Value>,
+    history: Vec<String>,
+    totals: [u64; 2],
+    speed: [u64; 2],
+    last: Option<Instant>,
+    last_refresh: Option<Instant>,
+    refresh_needed: bool,
+    desktop: Option<Instant>,
+    tabs: HashMap<String, (Instant, Vec<String>)>,
+    pub exiting: bool,
+    fault: String,
+    guard: String,
+    applied: bool,
+    retry: Option<Instant>,
+    lost_count: u32,
+}
+fn number(v: &Value) -> u64 {
+    v.as_u64().unwrap_or(0)
+}
+
+pub fn matches(r: &Rule, c: &Value) -> bool {
+    r.matches(
+        c["app"].as_str().unwrap_or_default(),
+        c["host"].as_str().unwrap_or_default(),
+    )
+}
+fn same_site(a: &Rule, b: &Rule) -> bool {
+    a.domain == b.domain && a.app.eq_ignore_ascii_case(&b.app) && a.exact == b.exact
+}
+impl Engine {
+    pub fn start() -> Result<Self> {
+        let mut db: Db = storage::load("state.json")?;
+        db.policy.normalize()?;
+        let history = if db.policy.history {
+            storage::load("history.json")?
+        } else {
+            vec![]
+        };
+        let fault = verge::recover(&db.link)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        Ok(Self {
+            db,
+            history,
+            fault,
+            ..Self::default()
+        })
+    }
+    fn save_policy(&mut self, mut p: Policy, linked: bool) -> Result<()> {
+        p.normalize()?;
+        let mut next = self.db.clone();
+        next.policy = p;
+        next.rev += 1;
+        if linked || self.db.link.is_some() {
+            let mut staged = next.clone();
+            let previous = if self.applied {
+                Some(self.db.lines.as_slice())
+            } else {
+                None
+            };
+            let done = verge::apply(
+                &self.db.link,
+                linked.then_some(&next.policy),
+                previous,
+                |a: &Applied| {
+                    staged.link = a.link.clone();
+                    staged.lines = a.lines.clone();
+                    storage::save("state.json", &staged)
+                },
+            )?;
+            next = staged;
+            self.alerts = done.warnings;
+            self.applied = linked;
+            self.refresh_needed = true;
+        } else {
+            storage::save("state.json", &next)?;
+        }
+        let history_changed = self.db.policy.history != next.policy.history;
+        self.db = next;
+        self.fault.clear();
+        self.retry = None;
+        if history_changed {
+            self.history.clear();
+            storage::save("history.json", &self.history)?
+        }
+        Ok(())
+    }
+    fn update(&mut self, api: &Controller, full: bool) -> Result<()> {
+        if full {
+            self.mode = api.get("/configs")?["mode"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            self.version = api.get("/version")?["version"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let targets = api.get("/proxies")?;
+            self.names = verge::targets(&targets);
+            self.available = verge::usable(&targets);
+            self.applied = false;
+            if let Some(link) = &self.db.link {
+                let cur = verge::current()?;
+                ensure!(
+                    cur.id == link.profile && cur.file == link.file,
+                    "当前为其他订阅，已暂停同步"
+                );
+                ensure!(
+                    std::fs::read_to_string(cur.path)? == link.installed,
+                    "扩展脚本在外部变更，暂停同步"
+                );
+                let live = api.get("/rules")?;
+                let present = live["rules"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|v| v["proxy"] == KEY));
+                self.applied =
+                    self.mode.eq_ignore_ascii_case("rule") && (present != self.db.lines.is_empty());
+                let (lines, warnings) = self.db.policy.compile(Some(&self.available))?;
+                self.alerts = warnings;
+                if self.mode.eq_ignore_ascii_case("rule")
+                    && (!self.applied || lines != self.db.lines)
+                    && self.retry.is_none_or(|t| t.elapsed().as_secs() > 20)
+                {
+                    self.retry = Some(Instant::now());
+                    if let Err(e) = self.save_policy(self.db.policy.clone(), true) {
+                        self.fault = e.to_string();
+                        self.applied = false
+                    }
+                }
+            }
+        }
+        let raw = api.get("/connections")?;
+        self.conns = discovery::connections(&raw);
+        let now = Instant::now();
+        let totals = [number(&raw["downloadTotal"]), number(&raw["uploadTotal"])];
+        if let Some(last) = self.last {
+            let secs = now.duration_since(last).as_secs_f64().max(0.01);
+            for (i, total) in totals.iter().enumerate() {
+                self.speed[i] = (total.saturating_sub(self.totals[i]) as f64 / secs) as u64
+            }
+        }
+        self.last = Some(now);
+        self.totals = totals;
+        if self.db.policy.history || self.desktop.is_some() {
+            let mut changed = false;
+            for c in &self.conns {
+                if let Some(h) = c["host"].as_str().filter(|s| !s.is_empty()) {
+                    if !self.history.iter().any(|s| s == h) {
+                        self.history.insert(0, h.to_owned());
+                        changed = true
+                    }
+                }
+            }
+            if changed {
+                self.history.truncate(500);
+                if self.db.policy.history {
+                    storage::save("history.json", &self.history)?
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn tick(&mut self) {
+        if self.desktop.is_some_and(|t| t.elapsed().as_secs() > 12) {
+            self.close_ui()
+        }
+        self.tabs.retain(|_, (t, _)| t.elapsed().as_secs() < 15);
+        let full = self.refresh_needed
+            || self
+                .last_refresh
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(6));
+        if full {
+            self.refresh_needed = false;
+            self.last_refresh = Some(Instant::now());
+            self.api = verge::controller().ok();
+        }
+        let result = self
+            .api
+            .clone()
+            .context("未检测到可用的本机控制接口")
+            .and_then(|api| self.update(&api, full || !self.online));
+        match result {
+            Ok(()) => {
+                self.online = true;
+                self.lost_count = 0;
+                if self.fault.starts_with("连接异常") {
+                    self.fault.clear()
+                }
+            }
+            Err(e) => {
+                self.online = false;
+                self.applied = false;
+                self.lost_count = self.lost_count.saturating_add(1);
+                self.conns.clear();
+                self.last = None;
+                self.speed = [0, 0];
+                self.fault = format!("连接异常 · {e}");
+            }
+        }
+        self.guard = crate::guard::notify(
+            &self.db.policy,
+            self.db.link.is_some(),
+            self.outage(),
+            self.exiting,
+        );
+    }
+    fn outage(&self) -> bool {
+        self.db.link.is_some() && (!self.online || !self.applied)
+    }
+    fn close_ui(&mut self) {
+        self.desktop = None;
+        if !self.db.policy.history {
+            self.history.clear()
+        }
+    }
+    fn view(&self) -> Value {
+        let mut tabs: Vec<&str> = self
+            .tabs
+            .values()
+            .flat_map(|(_, v)| v.iter().map(String::as_str))
+            .collect();
+        tabs.sort();
+        tabs.dedup();
+        json!({"policy":self.db.policy,"rev":self.db.rev,"linked":self.db.link.is_some(),"online":self.online,"applied":self.applied,"mode":self.mode,"version":self.version,
+ "targets":self.names,"warnings":self.alerts,"fault":self.fault,"guard":self.guard,"speed":self.speed,"totals":self.totals,"connections":self.conns.iter().take(1000).collect::<Vec<_>>(),"connectionCount":self.conns.len(),"history":self.history,"tabs":tabs,"browsers":self.tabs.len(),"conflicts":self.db.policy.conflicts()})
+    }
+    fn reconnect(&mut self, id: &str) -> Result<Value> {
+        ensure!(self.applied, "请先将规则应用到 Clash");
+        let rule = self
+            .db
+            .policy
+            .rules
+            .iter()
+            .find(|r| r.id == id && !r.disabled)
+            .context("未找到该规则")?;
+        let api = self.api.as_ref().context("未连接")?;
+        let live = discovery::connections(&api.get("/connections")?);
+        let mut closed = 0;
+        for c in live {
+            if self.db.policy.rules.iter().find(|r| matches(r, &c)) != Some(rule) {
+                continue;
+            }
+            let Some(conn) = c["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+                continue;
+            };
+            if api
+                .call("DELETE", &format!("/connections/{conn}"), None)
+                .is_ok()
+            {
+                closed += 1
+            }
+        }
+        Ok(json!({"closed":closed}))
+    }
+    pub fn handle(&mut self, req: Value) -> Result<Value> {
+        let op = req["op"].as_str().context("缺少操作")?;
+        let rev = number(&req["rev"]);
+        match op {
+            "state" => {
+                self.desktop = Some(Instant::now());
+            }
+            "refresh" => {
+                self.refresh_needed = true;
+                self.tick()
+            }
+            "clearHistory" => {
+                storage::save("history.json", &Vec::<String>::new())?;
+                self.history.clear()
+            }
+            "export" => return Ok(json!(self.db.policy.export()?)),
+            "reconnect" => return self.reconnect(req["id"].as_str().unwrap_or_default()),
+            "preview" | "save" | "link" | "unlink" => {
+                ensure!(
+                    req["rev"].is_u64() && rev == self.db.rev,
+                    "规则已更新，请刷新后重试"
+                );
+                let mut policy = if op == "link" || op == "unlink" {
+                    self.db.policy.clone()
+                } else {
+                    serde_json::from_value(req["policy"].clone())?
+                };
+                policy.normalize()?;
+                if req["fix"] == true {
+                    policy.fix()
+                }
+                let conflicts = policy.conflicts();
+                if op == "preview" {
+                    return Ok(json!({"policy":policy,"conflicts":conflicts}));
+                }
+                if op == "save" && req["ignore"] != true && conflicts != json!([]) {
+                    bail!("规则冲突，请先检查顺序")
+                }
+                let linked = match op {
+                    "link" => true,
+                    "unlink" => false,
+                    _ => self.db.link.is_some(),
+                };
+                self.save_policy(policy, linked)?;
+                self.refresh_needed = true;
+                self.tick()
+            }
+            "test" => {
+                let host = domain(req["domain"].as_str().unwrap_or(""))?;
+                let app = req["app"].as_str().unwrap_or("");
+                let result: Vec<_> = self
+                    .db
+                    .policy
+                    .rules
+                    .iter()
+                    .filter(|r| r.matches(app, &host))
+                    .collect();
+                return Ok(json!({"rules":result,"host":host}));
+            }
+            "quitUi" => {
+                self.close_ui();
+                return Ok(json!(true));
+            }
+            "shutdown" => {
+                self.exiting = true;
+                self.close_ui();
+                self.guard = crate::guard::notify(&self.db.policy, false, false, true);
+                return Ok(json!(true));
+            }
+            "extension" => return self.extension(&req),
+            _ => bail!("未知操作"),
+        }
+        Ok(self.view())
+    }
+    fn extension(&mut self, req: &Value) -> Result<Value> {
+        let kind = req["kind"].as_str().unwrap_or("");
+        let browser = req["browser"]
+            .as_str()
+            .unwrap_or("browser")
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let exe = match browser.split(':').next().unwrap_or("") {
+            "firefox" => "firefox.exe",
+            "edge" => "msedge.exe",
+            "opera" => "opera.exe",
+            "brave" => "brave.exe",
+            "vivaldi" => "vivaldi.exe",
+            "safari" => "Safari",
+            _ => "chrome.exe",
+        };
+        #[cfg(not(windows))]
+        let exe = exe.trim_end_matches(".exe");
+        let p = &self.db.policy;
+        let site = domain(req["domain"].as_str().unwrap_or_default())?;
+        match kind {
+            "sync" => {
+                if let Some(t) = req["tabs"].as_array() {
+                    let v = t
+                        .iter()
+                        .take(1000)
+                        .filter_map(|s| domain(s.as_str()?).ok())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    self.tabs.insert(browser, (Instant::now(), v));
+                }
+                let rules:Vec<_>=p.rules.iter().filter(|r|!r.disabled&&!r.domain.is_empty()&&(r.app.is_empty()||basename(&r.app).eq_ignore_ascii_case(exe))).map(|r|json!({"domain":r.domain,"exact":r.exact,"block":matches!(r.action,Action::Proxy|Action::Named|Action::Block)})).collect();
+                return Ok(
+                    json!({"protect":self.outage()&&p.protect,"rules":rules,"exit":self.exiting}),
+                );
+            }
+            "get" => {}
+            "set" | "remove" => {
+                ensure!(
+                    self.db.link.is_some() && self.applied,
+                    "请先在桌面端完成接入"
+                );
+                ensure!(
+                    req["rev"].as_u64() == Some(self.db.rev),
+                    "规则已变化，请重新打开扩展"
+                );
+                ensure!(!site.is_empty(), "无法识别网站");
+                let mut rule: Rule = serde_json::from_value(req["rule"].clone())?;
+                ensure!(
+                    rule.domain == site
+                        && (rule.app.is_empty()
+                            || rule.app == exe
+                            || self.db.policy.rules.iter().any(|x| x.app == rule.app)),
+                    "网站或应用不匹配"
+                );
+                ensure!(rule.action != Action::Block, "不支持的操作");
+                let mut next = self.db.policy.clone();
+                if let Some(i) = next.rules.iter().position(|x| same_site(x, &rule)) {
+                    rule.id = next.rules[i].id.clone();
+                    if kind == "remove" {
+                        next.rules.remove(i);
+                    } else {
+                        next.rules[i] = rule
+                    }
+                } else if kind == "set" {
+                    rule.id = Uuid::new_v4().to_string();
+                    next.rules.insert(0, rule)
+                }
+                next.normalize()?;
+                ensure!(
+                    next.conflicts() == p.conflicts() || req["ignore"] == true,
+                    "出现优先级冲突，请在桌面端检查"
+                );
+                self.save_policy(next, true)?;
+                self.tick();
+            }
+            _ => bail!("未知扩展请求"),
+        }
+        ensure!(!site.is_empty(), "仅支持网站页面");
+        let matching = self.db.policy.rules.iter().find(|r| r.matches(exe, &site));
+        let actual: Vec<_> = self
+            .conns
+            .iter()
+            .filter(|c| {
+                c["host"] == site
+                    && basename(c["app"].as_str().unwrap_or("")).eq_ignore_ascii_case(exe)
+            })
+            .map(|c| &c["chain"])
+            .take(5)
+            .collect();
+        Ok(
+            json!({"applied":self.applied,"rev":self.db.rev,"site":site,"exe":exe,"rule":matching,"targets":self.names,"actual":actual,"defaultProxy":self.db.policy.default_proxy,"warnings":self.alerts.len()}),
+        )
+    }
+}

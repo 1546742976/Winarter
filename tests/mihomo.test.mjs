@@ -1,0 +1,342 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createServer, request } from "node:http";
+import { once } from "node:events";
+import { runInNewContext } from "node:vm";
+import {
+  mkdirSync,
+  readFileSync,
+  existsSync,
+  mkdtempSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve, basename } from "node:path";
+import { randomUUID } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
+import { parse } from "yaml";
+const core =
+  process.env.MIHOMO ||
+  join(
+    process.env.ProgramFiles || "/usr/local",
+    "Clash Verge",
+    "verge-mihomo.exe",
+  );
+const cli = resolve(
+  process.env.WINARTER_CLI ||
+    "src-tauri/target/debug/winarter-rules" +
+      (process.platform === "win32" ? ".exe" : ""),
+);
+const host = "127.0.0.1";
+async function listen(s) {
+  s.listen(0, host);
+  await once(s, "listening");
+  return s.address().port;
+}
+async function free() {
+  let s = createServer();
+  let port = await listen(s);
+  s.close();
+  return port;
+}
+const run = (p, ...args) =>
+  execFileSync(cli, args, {
+    input: JSON.stringify(p),
+    encoding: "utf8",
+    windowsHide: true,
+  });
+const rule = (id, app, domain, action) => ({ id, app, domain, action });
+const policy = {
+  defaultProxy: "Route",
+  rules: [
+    rule("1", basename(process.execPath), "", "direct"),
+    rule("2", "", "github.com", "proxy"),
+    rule("3", "", "docs.github.com", "direct"),
+    rule("4", "", "pass.test", "follow"),
+    rule("5", basename(process.execPath), "scoped.test", "proxy"),
+    rule("6", "not-a-real-app.exe", "other.test", "proxy"),
+  ],
+};
+test(
+  "Mihomo integration • local HTTP relay, no subscription or internet",
+  {
+    skip: !existsSync(core) ? "Set MIHOMO to a core executable" : false,
+    timeout: 45000,
+  },
+  async (t) => {
+    assert.ok(existsSync(cli), "Build winarter-rules first");
+    const home = mkdtempSync(join(tmpdir(), "winarter-test-"));
+    const direct = createServer((_, res) => res.end("DIRECT"));
+    const relay = createServer((_, res) => res.end("PROXY"));
+    relay.on("connect", (_, socket, head) => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      const reply = () =>
+        socket.end(
+          "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nPROXY",
+        );
+      if (head.length) reply();
+      else socket.once("data", reply);
+    });
+    const target = await listen(direct),
+      up = await listen(relay),
+      port = await free(),
+      api = await free(),
+      secret = randomUUID();
+    const names = [
+      "github.com",
+      "docs.github.com",
+      "api.github.com",
+      "notgithub.com",
+      "pass.test",
+      "scoped.test",
+      "other.test",
+    ];
+    let child,
+      log = "";
+    const stop = async () => {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        let done = once(child, "exit");
+        child.kill();
+        await done;
+      }
+    };
+    t.after(async () => {
+      await stop();
+      direct.close();
+      relay.close();
+      rmSync(home, { force: true, recursive: true, maxRetries: 3 });
+    });
+    const base = {
+      "mixed-port": port,
+      "bind-address": host,
+      "allow-lan": false,
+      ipv6: false,
+      "external-controller": host + ":" + api,
+      secret,
+      "find-process-mode": "always",
+      "log-level": "info",
+      hosts: Object.fromEntries(names.map((h) => [h, host])),
+      proxies: [{ name: "Route", type: "http", server: host, port: up }],
+      rules: ["MATCH,Route"],
+    };
+    const merge = (p) => {
+      const extra = parse(run(p));
+      return { ...base, ...extra, rules: [...extra.rules, ...base.rules] };
+    };
+    const cfg = merge(policy);
+    const file = join(home, "config.yaml");
+    const call = (path, body) =>
+      fetch("http://" + host + ":" + api + path, {
+        headers: {
+          Authorization: "Bearer " + secret,
+          "Content-Type": "application/json",
+        },
+        method: body ? "PUT" : "GET",
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(3000),
+      });
+    const start = async (config) => {
+      writeFileSync(file, JSON.stringify(config));
+      child = spawn(core, ["-d", home, "-f", file], { windowsHide: true });
+      for (let out of [child.stdout, child.stderr])
+        out.on("data", (s) => (log += s));
+      for (let i = 0; i < 100 && child.exitCode === null; i++) {
+        await wait(65);
+        if (
+          await call("/version").then(
+            (r) => r.ok,
+            () => false,
+          )
+        )
+          return;
+      }
+      throw Error(log.slice(-1500));
+    };
+    async function check(name, want) {
+      const actual = await new Promise((ok, fail) => {
+        const authority = name + ":" + target;
+        let req = request(
+          {
+            host,
+            port,
+            path: "http://" + authority + "/",
+            headers: { Host: authority, Connection: "close" },
+            agent: false,
+          },
+          (res) => {
+            let b = "";
+            res.on("data", (s) => (b += s));
+            res.on("end", () => ok(b));
+          },
+        );
+        req.setTimeout(4000, () => req.destroy(Error("timeout")));
+        req.on("error", fail);
+        req.end();
+      });
+      assert.equal(actual, want, name + " " + log.slice(-850));
+      t.diagnostic(name + " → " + actual);
+    }
+    try {
+      await start(cfg);
+      assert.equal(
+        (await (await call("/rules")).json()).rules[0].proxy,
+        "winarter-v1",
+      );
+      for (let [i, d] of names.entries())
+        await check(
+          d,
+          ["PROXY", "DIRECT", "PROXY", "DIRECT", "PROXY", "PROXY", "DIRECT"][i],
+        );
+      let changed = merge({ ...policy, appsFirst: true });
+      let response = await call("/configs?force=true", {
+        payload: JSON.stringify(changed),
+      });
+      assert.ok(response.ok, await response.text());
+      await check("github.com", "DIRECT");
+      let bad = await call("/configs?force=true", {
+        payload: JSON.stringify({ ...base, rules: ["MATCH,MISSING"] }),
+      });
+      assert.ok(!bad.ok);
+      await check("github.com", "DIRECT");
+      await stop();
+      await start(cfg);
+      await check("github.com", "PROXY");
+      await check("docs.github.com", "DIRECT");
+      await stop();
+      const root = join(home, "verge"),
+        dataDir = join(home, "data");
+      mkdirSync(join(root, "profiles"), { recursive: true });
+      const script = join(root, "profiles", "sample.js"),
+        runtime = join(root, "clash-verge.yaml");
+      const original =
+        "// user script\nfunction main(config){config.keepMe=42;return config}\n";
+      writeFileSync(script, original);
+      writeFileSync(
+        join(root, "profiles.yaml"),
+        JSON.stringify({
+          current: "demo",
+          items: [
+            { uid: "demo", type: "local", option: { script: "s1" } },
+            { uid: "s1", type: "script", file: "sample.js" },
+          ],
+        }),
+      );
+      writeFileSync(runtime, JSON.stringify(base));
+      await start(base);
+      const worker = spawn(
+        resolve(
+          "src-tauri/target/debug/winarter" +
+            (process.platform === "win32" ? ".exe" : ""),
+        ),
+        ["--worker"],
+        {
+          env: { ...process.env, WINARTER_TEST_ROOT: home },
+          windowsHide: true,
+        },
+      );
+      worker.stderr.on("data", (s) => (log += s));
+      try {
+        const service = join(dataDir, "service.json");
+        for (
+          let i = 0;
+          i < 60 && !existsSync(service) && worker.exitCode === null;
+          i++
+        )
+          await wait(100);
+        assert.ok(existsSync(service), "worker failed");
+        const ep = JSON.parse(readFileSync(service, "utf8"));
+        const rpc = async (op, fields = {}) => {
+          const r = await fetch("http://127.0.0.1:" + ep.port + "/rpc", {
+            method: "POST",
+            headers: {
+              Authorization: "Bearer " + ep.token,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ op, ...fields }),
+            signal: AbortSignal.timeout(8000),
+          });
+          const result = await r.json();
+          if (result.error) throw Error(result.error);
+          return result.data;
+        };
+        let state = await rpc("state");
+        assert.ok(state.online, state.fault);
+        assert.ok(state.targets.includes("Route"));
+        state = await rpc("save", { rev: state.rev, policy });
+        state = await rpc("link", { rev: state.rev });
+        assert.ok(state.applied, state.fault);
+        await check("github.com", "PROXY");
+        await check("docs.github.com", "DIRECT");
+        const injected = readFileSync(script, "utf8");
+        const regenerate = (input) =>
+          runInNewContext(
+            injected + "\nmain(config)",
+            { config: structuredClone(input) },
+            { timeout: 500 },
+          );
+        const updated = regenerate({
+          ...base,
+          rules: ["DOMAIN,extra.test,DIRECT", "MATCH,Route"],
+        });
+        assert.equal(updated.keepMe, 42);
+        assert.equal(updated.rules.at(1), "DOMAIN,extra.test,DIRECT");
+        const vanished = regenerate({
+          ...base,
+          proxies: [],
+          rules: ["MATCH,DIRECT"],
+        });
+        assert.ok(
+          vanished["sub-rules"]["winarter-v1"].some((r) =>
+            r.endsWith(",REJECT"),
+          ),
+        );
+        await stop();
+        writeFileSync(runtime, JSON.stringify(updated));
+        await start(updated);
+        await check("docs.github.com", "DIRECT");
+        await check("api.github.com", "PROXY");
+        state = await rpc("refresh");
+        assert.ok(state.applied, state.fault);
+        writeFileSync(script, injected + "\n// external edit");
+        await assert.rejects(
+          rpc("save", { policy, rev: state.rev }),
+          /外部修改/,
+        );
+        assert.ok(readFileSync(script, "utf8").endsWith("// external edit"));
+        writeFileSync(script, injected);
+        await assert.rejects(
+          rpc("save", {
+            rev: state.rev,
+            policy: { ...policy, appsFirst: true },
+          }),
+          /规则冲突/,
+        );
+        state = await rpc("save", {
+          rev: state.rev,
+          ignore: true,
+          policy: { ...policy, appsFirst: true },
+        });
+        await check("github.com", "DIRECT");
+        state = await rpc("unlink", { rev: state.rev });
+        assert.equal(readFileSync(script, "utf8"), original);
+        assert.equal(state.linked, false);
+        await check("docs.github.com", "PROXY");
+        await rpc("shutdown");
+        t.diagnostic(
+          "Worker: attach, regenerate subscription, missing node, protect external edits, restore and unlink passed",
+        );
+      } finally {
+        if (worker.exitCode === null) {
+          const done = once(worker, "exit");
+          worker.kill();
+          await done;
+        }
+      }
+    } catch (e) {
+      t.diagnostic(log.slice(-1500));
+      throw e;
+    }
+  },
+);

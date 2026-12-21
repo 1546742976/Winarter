@@ -1,0 +1,31 @@
+[package]
+name = "winarter"
+version = "0.1.0"
+edition = "2021"
+default-run = "winarter"
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = {version="1",features= ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+url = "2"
+dirs = "6"
+uuid = {version="1",features= ["v4"] }
+anyhow="1"
+tiny_http="0.12"
+httparse="1"
+tempfile="3"
+sysinfo="0.37"
+fs2="0.4"
+base64="0.22"
+[target.'cfg(windows)'.dependencies]
+winreg="0.55"
+windows-service="0.8"
+windows-sys= {version="0.61", features= ["Win32_System_SystemInformation", "Win32_UI_Controls_Dialogs", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_IO", "Win32_UI_WindowsAndMessaging", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security", "Win32_System_Rpc", "Win32_System_Threading", "Win32_Security_Authorization"] }
+[profile.release]
+strip=true
+opt-level="s"
+[profile.dev]
+debug=0

@@ -1,0 +1,94 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #101010;
+  color: #eee;
+  width: 345px;
+  padding: 18px;
+  font:
+    14px/1.5 "Segoe UI",
+    "Microsoft YaHei",
+    sans-serif;
+  color-scheme: dark;
+}
+header,
+.buttons,
+label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+header {
+  justify-content: space-between;
+}
+b {
+  font-size: 18px;
+}
+h2,
+p {
+  overflow-wrap: anywhere;
+  margin: 7px 0;
+}
+h2 {
+  margin-top: 17px;
+  font-size: 20px;
+}
+p,
+footer {
+  font-size: 12px;
+  color: #bbb;
+}
+.buttons {
+  margin: 14px 0;
+}
+button,
+select {
+  font: inherit;
+  background: #191919;
+  color: #eee;
+  border: 1px solid #404040;
+  padding: 7px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+button {
+  flex: 1;
+}
+header button {
+  flex: none;
+  font-size: 12px;
+}
+button:hover,
+button[aria-pressed="true"] {
+  background: #eee;
+  color: #111;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+label {
+  margin: 12px 0;
+}
+select {
+  width: 190px;
+  margin-left: auto;
+}
+input {
+  accent-color: #ddd;
+}
+footer {
+  border-top: 1px solid #333;
+  margin-top: 14px;
+}
+summary {
+  cursor: pointer;
+}
+[role="status"] {
+  padding: 10px;
+  background: #252525;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}

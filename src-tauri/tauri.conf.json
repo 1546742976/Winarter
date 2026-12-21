@@ -1,0 +1,50 @@
+{
+  "productName": "Winarter",
+  "version": "0.1.0",
+  "identifier": "io.winarter.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Winarter",
+        "decorations": false,
+        "width": 1220,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 620,
+        "backgroundColor": "#0b0b0b"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset:; object-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "resources": ["extensions/"],
+    "category": "Utility",
+    "shortDescription": "Visual process and website routing for Clash Verge Rev",
+    "publisher": "Winarter",
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer.nsh",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": true
+      }
+    },
+    "targets": ["nsis"],
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.icns",
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png"
+    ]
+  }
+}
