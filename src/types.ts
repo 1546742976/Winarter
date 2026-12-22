@@ -55,6 +55,7 @@ export type State = {
   connections: Connection[];
   connectionCount: number;
   history: string[];
+  historyFault: boolean;
   tabs: string[];
   browsers: number;
   conflicts: Conflict[];
@@ -87,6 +88,7 @@ export const blank: State = {
   connections: [],
   connectionCount: 0,
   history: [],
+  historyFault: false,
   tabs: [],
   browsers: 0,
   conflicts: [],

@@ -61,6 +61,14 @@ fn window_action(window: tauri::WebviewWindow, action: String) {
 fn main() -> anyhow::Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
     match args.get(1).map(String::as_str) {
+        #[cfg(all(debug_assertions, windows))]
+        Some("--ci-host")
+            if std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+                && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+                && std::env::var_os("WINARTER_TEST_ROOT").is_some() =>
+        {
+            return platform::register(args.get(2).is_some_and(|v| v == "register"))
+        }
         Some("--worker") => return broker::serve(),
         #[cfg(windows)]
         Some("--guard") => return winarter::guard::dispatch(),

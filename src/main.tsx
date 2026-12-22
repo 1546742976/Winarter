@@ -322,6 +322,11 @@ function App() {
               尚未验证规则，请检查 Clash 是否处于规则模式。
             </div>
           ) : null}
+          {state.historyFault && (
+            <div className="note">
+              本地历史读写失败，已暂停写入。请检查磁盘权限，再到设置中清空历史。
+            </div>
+          )}
           {state.online && state.processOff && (
             <div className="note">
               Clash

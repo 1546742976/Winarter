@@ -43,7 +43,7 @@ def test(home):
     try:
         with sync_playwright() as p:
             options={'headless':True}
-            if os.name=='nt': options['channel']='msedge'
+            if os.name=='nt': options['channel']='chromium' if os.getenv('WINARTER_REAL_HOST')=='1' else 'msedge'
             browser=p.chromium.launch(**options)
             page=browser.new_page(viewport={'width':1220,'height':800})
             page.set_default_timeout(5000)

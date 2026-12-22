@@ -10,6 +10,58 @@ concurrency:
   group: desktop-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 jobs:
+  acceptance:
+    name: Chromium and Mihomo on Windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      WINARTER_REAL_HOST: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target/debug
+          key: qa-debug-${{ hashFiles('src-tauri/Cargo.lock') }}
+      - run: npm ci --no-audit
+      - run: npm run build
+      - name: Fetch pinned test tools
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mihomo.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'winarter-core'
+          Invoke-WebRequest -Uri 'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-windows-amd64-compatible-v1.19.35.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'ef7dd4dfd66a3c0f89325b6a69a946ca0962f5419c2e35df70d64647cde5dc6a') { throw 'Mihomo checksum mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $exe = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.exe' -Recurse)
+          if ($exe.Length -ne 1) { throw 'Expected one test core' }
+          "MIHOMO=$($exe[0].FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          python -m pip install --disable-pip-version-check playwright==1.62.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m playwright install chromium
+      - name: Build isolated debug worker and desktop
+        shell: pwsh
+        run: |
+          $env:TAURI_CONFIG=Get-Content -Raw tests/webview.json
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --bins --example winarter-rules --features tauri/custom-protocol
+      - run: python tests/desktop_smoke.py
+      - name: Verify named pipe, actual registered browser extension and recovery
+        run: node --test tests/mihomo.test.mjs
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          WINARTER_BROWSER_TEST: '1'
+      - name: Verify authenticated HTTP controller
+        run: node --test tests/mihomo.test.mjs
+        env:
+          TEST_HTTP: '1'
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
@@ -25,7 +77,7 @@ jobs:
             runner: ubuntu-24.04
             args: --bundles deb,rpm,appimage
           - name: macos-universal
-            runner: macos-26
+            runner: macos-15-intel
             args: --target universal-apple-darwin --bundles app
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,7 +109,7 @@ jobs:
             src-tauri/target/release
             src-tauri/target/aarch64-apple-darwin/release
             src-tauri/target/x86_64-apple-darwin/release
-          key: desktop-v1-${{ matrix.name }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: desktop-v1-${{ matrix.name }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
       - run: npm ci --no-audit
       - run: node scripts/packages.mjs version
       - run: npm run build
@@ -88,7 +140,7 @@ jobs:
           retention-days: 10
   release:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, acceptance]
     runs-on: ubuntu-24.04
     concurrency:
       group: winarter-publish

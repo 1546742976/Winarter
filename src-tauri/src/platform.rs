@@ -125,6 +125,7 @@ pub fn register(on: bool) -> Result<()> {
         let user = RegKey::predef(HKEY_CURRENT_USER);
         for (vendor, manifest) in [
             (r"Google\Chrome", &c),
+            ("Chromium", &c),
             (r"Microsoft\Edge", &c),
             (r"BraveSoftware\Brave-Browser", &c),
             (r"Vivaldi", &c),

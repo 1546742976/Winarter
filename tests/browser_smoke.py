@@ -21,6 +21,7 @@ HOME = Path(os.environ["WINARTER_TEST_ROOT"])
 ID = 'chrome-extension://glflgjjfphjaeglhlcogcigiamipdnek/'
 PATH = '/' + secrets.token_hex(24)
 PROXY, DIRECT = sys.argv[1:3]
+REAL_HOST = os.environ.get("WINARTER_REAL_HOST") == "1"
 
 
 class Bridge(BaseHTTPRequestHandler):
@@ -50,7 +51,8 @@ def browser_test(server):
     dest = HOME / 'extension'
     shutil.copytree(ROOT / 'src-tauri/extensions/chromium', dest)
     manifest = json.loads((dest / 'manifest.json').read_text(encoding='utf-8'))
-    manifest['host_permissions'] = ['http://127.0.0.1/*']
+    if not REAL_HOST:
+        manifest['host_permissions'] = ['http://127.0.0.1/*']
     # Popup is opened in a background tab, without an actual toolbar click.
     manifest['permissions'].append('tabs')
     manifest.pop('optional_permissions')
@@ -69,7 +71,8 @@ def browser_test(server):
     })();
     """.replace("PORTPATH",str(server.server_port) + PATH)
     script = dest / 'background.js'
-    script.write_text(bridge + script.read_text(encoding='utf-8'),encoding='utf-8')
+    if not REAL_HOST:
+        script.write_text(bridge + script.read_text(encoding='utf-8'),encoding='utf-8')
     with sync_playwright() as pw:
         context = pw.chromium.launch_persistent_context(
             str(HOME / 'chromium'), headless=True,channel='chromium',
@@ -139,7 +142,8 @@ def browser_test(server):
             assert input() == 'ok'
             protection(False)
             visit('guard.test','DIRECT')
-            print('Chromium toolbar UI, native stdio adapter, scope, DNR outage and recovery passed')
+            mode = 'registered native messaging' if REAL_HOST else 'local stdio adapter'
+            print(f'Chromium toolbar UI, {mode}, scope, DNR outage and recovery passed')
         finally:
             context.close()
 
@@ -148,8 +152,13 @@ if __name__ == '__main__':
     assert (HOME / 'data/service.json').is_file()
     http = ThreadingHTTPServer(('127.0.0.1', 0), Bridge)
     threading.Thread(target=http.serve_forever, daemon=True).start()
+    if REAL_HOST:
+        assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted' and os.environ.get('GITHUB_ACTIONS')=='true'
+        subprocess.run([HOST,'--ci-host','register'],check=True,timeout=10)
     try:
         browser_test(http)
     finally:
         http.shutdown()
         http.server_close()
+        if REAL_HOST:
+            subprocess.run([HOST,'--ci-host','unregister'],check=True,timeout=10)

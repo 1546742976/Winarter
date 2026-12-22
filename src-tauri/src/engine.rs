@@ -36,6 +36,8 @@ pub struct Engine {
     alerts: Vec<String>,
     conns: Vec<Value>,
     history: Vec<String>,
+    active_ids: HashSet<String>,
+    history_fault: bool,
     totals: [u64; 2],
     speed: [u64; 2],
     last: Option<Instant>,
@@ -99,11 +101,18 @@ impl Engine {
     pub fn start() -> Result<Self> {
         let mut db: Db = storage::load("state.json")?;
         db.policy.normalize()?;
-        let history = if db.policy.history {
-            storage::load("history.json")?
+        let loaded = if db.policy.history {
+            storage::load::<Vec<String>>("history.json")
         } else {
-            vec![]
+            Ok(vec![])
         };
+        let history_fault = loaded.is_err();
+        let history = loaded
+            .unwrap_or_default()
+            .into_iter()
+            .take(500)
+            .filter_map(|s| domain(&s).ok().filter(|d| !d.is_empty()))
+            .collect();
         let fault = verge::recover(&db.link)
             .err()
             .map(|e| e.to_string())
@@ -113,6 +122,7 @@ impl Engine {
             db,
             conflicts,
             history,
+            history_fault,
             fault,
             ..Self::default()
         })
@@ -168,7 +178,7 @@ impl Engine {
         self.retry = None;
         if history_changed {
             self.history.clear();
-            storage::save("history.json", &self.history)?
+            self.history_fault = storage::save("history.json", &self.history).is_err();
         }
         Ok(())
     }
@@ -245,24 +255,44 @@ impl Engine {
         }
         self.last = Some(now);
         self.totals = totals;
-        if !self.db.policy.history_paused && (self.db.policy.history || self.desktop.is_some()) {
-            let mut changed = false;
-            for c in &self.conns {
-                if let Some(h) = c["host"].as_str().filter(|s| !s.is_empty()) {
-                    if !self.history.iter().any(|s| s == h) {
-                        self.history.insert(0, h.to_owned());
-                        changed = true
-                    }
-                }
-            }
-            if changed {
-                self.history.truncate(500);
-                if self.db.policy.history {
-                    storage::save("history.json", &self.history)?
-                }
+        self.observe_hosts();
+        Ok(())
+    }
+    fn observe_hosts(&mut self) {
+        // A long-lived connection must not re-create a cleared entry on each tick.
+        // Track IDs, never URLs, even while the desktop is closed or recording is paused.
+        let enabled =
+            !self.db.policy.history_paused && (self.db.policy.history || self.desktop.is_some());
+        let mut current = HashSet::new();
+        let mut recent = vec![];
+        let mut hosts = HashSet::new();
+        for c in &self.conns {
+            let Some(id) = c["id"].as_str() else { continue };
+            let Some(host) = c["host"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            current.insert(id.to_owned());
+            if enabled && !self.active_ids.contains(id) && hosts.insert(host) {
+                recent.push(host.to_owned());
             }
         }
-        Ok(())
+        self.active_ids = current;
+        if recent.is_empty() {
+            return;
+        }
+        recent.extend(
+            self.history
+                .iter()
+                .filter(|s| !hosts.contains(s.as_str()))
+                .cloned(),
+        );
+        recent.truncate(500);
+        if recent != self.history {
+            self.history = recent;
+            if self.db.policy.history && !self.history_fault {
+                self.history_fault = storage::save("history.json", &self.history).is_err()
+            }
+        }
     }
     pub fn tick(&mut self) {
         if self.desktop.is_some_and(|t| t.elapsed().as_secs() > 12)
@@ -361,7 +391,7 @@ impl Engine {
             "warnings":self.alerts, "fault":self.fault, "guard":self.guard,
             "speed":self.speed, "totals":self.totals,
             "connections":self.conns.iter().take(1000).collect::<Vec<_>>(),
-            "connectionCount":self.conns.len(), "history":self.history, "tabs":tabs,
+            "connectionCount":self.conns.len(), "history":self.history, "historyFault":self.history_fault, "tabs":tabs,
             "browsers":self.tabs.len(), "conflicts":self.conflicts
         })
     }
@@ -406,6 +436,7 @@ impl Engine {
             }
             "clearHistory" => {
                 storage::save("history.json", &Vec::<String>::new())?;
+                self.history_fault = false;
                 self.history.clear()
             }
             "export" => return Ok(json!(self.db.policy.export()?)),
@@ -626,5 +657,53 @@ impl Engine {
         Ok(
             json!({"applied":self.applied,"rev":self.db.rev,"site":site,"exe":exe,"rule":matching,"editable":editable,"targets":self.names,"actual":actual,"defaultProxy":self.db.policy.default_proxy,"warnings":self.alerts.len()}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleared_or_paused_hosts_do_not_reappear_from_held_connections() {
+        let mut e = Engine {
+            desktop: Some(Instant::now()),
+            conns: vec![json!({"host":"one.test","id":"1"})],
+            ..Default::default()
+        };
+        e.observe_hosts();
+        assert_eq!(e.history, ["one.test"]);
+        e.history.clear();
+        e.observe_hosts();
+        assert!(e.history.is_empty());
+        e.db.policy.history_paused = true;
+        e.conns.push(json!({"host":"two.test","id":"2"}));
+        e.observe_hosts();
+        e.db.policy.history_paused = false;
+        e.observe_hosts();
+        assert!(e.history.is_empty());
+        e.conns.push(json!({"host":"one.test","id":"3"}));
+        e.observe_hosts();
+        assert_eq!(e.history, ["one.test"]);
+        e.close_ui();
+        assert!(e.history.is_empty());
+    }
+
+    #[test]
+    fn a_browser_override_stops_site_protection_at_its_real_priority() {
+        let mut p: Policy = serde_json::from_value(json!({"rules":[
+            {"id":"app","domain":"","app":"chromium","action":"direct"},
+            {"id":"exception","domain":"docs.example.org","app":"","action":"follow"},
+            {"id":"site","domain":"example.org","app":"","action":"proxy"}
+        ]}))
+        .unwrap();
+        p.normalize().unwrap();
+        let rows = browser_rules(&p, "chromium");
+        assert_eq!(rows[0]["block"], false);
+        assert_eq!(rows[1]["block"], true);
+        p.apps_first = true;
+        p.normalize().unwrap();
+        assert!(browser_rules(&p, "chromium").is_empty());
+        assert_eq!(browser_rules(&p, "firefox").len(), 2);
     }
 }
