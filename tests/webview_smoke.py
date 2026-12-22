@@ -29,20 +29,22 @@ def smoke(tmp):
     proc = subprocess.Popen([EXE], env=env, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         with sync_playwright() as p:
-            for _ in range(160):
+            seen = []
+            for _ in range(110):
                 assert proc.poll() is None, 'Tauri startup failed'
                 try:
                     with OPENER.open('http://' + endpoint + '/json/list', timeout=.3) as res:
-                        if any(t.get('url', '').startswith(('http://tauri.localhost', 'https://tauri.localhost'))
-                               for t in json.load(res)):
+                        seen = [target.get('url','') for target in json.load(res)]
+                        if any(url.startswith(('http://tauri.localhost', 'https://tauri.localhost')) for url in seen):
                             break
                 except OSError:
                     pass
                 time.sleep(.1)
             else:
-                raise RuntimeError("Embedded page did not start")
+                raise RuntimeError(f"Embedded page did not start. Worker started: {(home / 'data/service.json').exists()}, "
+                                   f"WebView2 data: {(home / 'WebView').exists()}, test targets: {seen[:2]}")
             browser = p.chromium.connect_over_cdp('http://' + endpoint, timeout=8000)
-            page = browser.contexts[0].pages[0]
+            page = next(p for p in browser.contexts[0].pages if 'tauri.localhost' in p.url)
             page.set_default_timeout(7000)
             expect(page.get_by_text("本地编辑模式", exact=False)).to_be_attached()
             assert page.evaluate('document.title') == 'Winarter'

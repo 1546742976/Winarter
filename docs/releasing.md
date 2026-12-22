@@ -4,10 +4,14 @@
 
 ## 准备版本
 
-1. 确认新版本号采用 `主版本.次版本.修订号` 格式。升级时在项目根目录运行 `npm version 0.1.1 --no-git-tag-version`，把示例号改为目标值。
-2. 同步修改 `src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json`。执行 `npm run build` 和 `cargo check --manifest-path src-tauri/Cargo.toml` 更新本项目的 Cargo 锁条目。
-3. 在 [RELEASE.md](../RELEASE.md) 第一行写入新版本，更新相应内容。运行 `node scripts/packages.mjs version` 检查版本、锁文件和说明是否一致。
-4. 按[开发与测试](development.md)验证修改。把代码、两个锁文件、发布说明一起提交，合并到 `main`。开发分支只构建和验收。
+1. 在项目根目录运行下面的命令，替换成新的三段版本号和本次更新说明。脚本会同步 npm、Rust、Tauri、两个锁文件、发布说明及指南中的文件名。它只改本地文件，拒绝同版或降版，不会提前打标签。
+
+   ```sh
+   npm run release:prepare -- 0.1.1 "本次修复的问题或新增功能"
+   ```
+
+2. 检查 [RELEASE.md](../RELEASE.md) 的更新内容、下载说明和限制。运行 `node scripts/packages.mjs version` 核对版本。
+3. 按[开发与测试](development.md)验证修改。把代码、两个锁文件、发布说明一起提交，合并到 `main`。开发分支只构建和验收。
 
 ## GitHub 如何发布
 
