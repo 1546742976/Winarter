@@ -4,6 +4,7 @@ Build a debug, custom-protocol executable with tests/webview.json first.
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import subprocess
 import tempfile
@@ -15,6 +16,44 @@ from playwright.sync_api import sync_playwright, expect
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ROOT / 'src-tauri/target/debug/winarter.exe'
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def verify_service_detection(page, home, binary):
+    """Launch a disposable service-mode core after the UI is already open."""
+    page.locator("nav").get_by_role("button", name="设置").click()
+    attach = page.get_by_role("button", name="备份并接入", exact=True)
+    expect(attach).to_be_disabled()
+    owner = secrets.token_hex(32)
+    folder = home / "verge"
+    folder.mkdir(exist_ok=True)
+    config = folder / "clash-verge.yaml"
+    config.write_text(json.dumps({
+        "mode": "rule", "external-controller": "",
+        "external-controller-pipe": r"\\.\pipe\verge-mihomo-sidecar-release-" + owner,
+        "proxies": [{"name": "Local test", "type": "http", "server": "127.0.0.1", "port": 9}],
+        "rules": ["MATCH,DIRECT"],
+    }), encoding="utf-8")
+    (folder / "profiles.yaml").write_text("items: []\n", encoding="utf-8")
+    core = subprocess.Popen(
+        [binary, "-d", folder, "-f", config, "-ext-ctl-pipe",
+         r"\\.\pipe\verge-mihomo-production-" + owner],
+        creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        # Let the worker find the new core without a button click.
+        expect(page.get_by_text("已连接 Clash Verge Rev", exact=True)).to_be_visible(timeout=13000)
+        expect(page.get_by_text("服务模式 · 规则模式 · 1 个策略组或节点", exact=False)).to_be_visible()
+        expect(attach).to_be_enabled()
+        assert core.poll() is None
+    finally:
+        if core.poll() is None:
+            core.terminate()
+        core.wait(5)
+    page.get_by_role("button", name="重新检测").click()
+    expect(page.get_by_text("已找到配置，等待内核连接", exact=True)).to_be_visible()
+    expect(attach).to_be_disabled()
+    print("WebView2: automatically detected service pipe without HTTP, refresh detected shutdown")
 
 
 def smoke(tmp):
@@ -98,6 +137,8 @@ def smoke(tmp):
             saved = json.loads((home / 'data/state.json').read_text(encoding='utf-8'))
             assert [r['action'] for r in saved['policy']['rules']] == ['direct','proxy']
             print('WebView2 rule drag → ignore conflict → repair persisted')
+            if os.environ.get("MIHOMO"):
+                verify_service_detection(page, home, os.environ["MIHOMO"])
             page.evaluate("void window.__TAURI_INTERNALS__.invoke('window_action',{action:'shutdown'})")
             proc.wait(8)
             assert proc.returncode == 0

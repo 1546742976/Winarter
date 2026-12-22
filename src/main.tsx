@@ -303,7 +303,9 @@ function App() {
             </div>
           ) : !state.linked && page !== "设置" ? (
             <div className="note">
-              本地编辑模式 · 规则尚未接入 Clash Verge Rev
+              {state.online
+                ? "已连接 Clash Verge Rev · 本地规则尚未应用"
+                : "本地编辑模式 · 正在等待 Clash Verge Rev 内核"}
               <button className="link push" onClick={() => navigate("设置")}>
                 前往设置
                 <ChevronRight size={14} />

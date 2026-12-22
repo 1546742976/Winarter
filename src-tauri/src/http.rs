@@ -83,20 +83,58 @@ pub fn request(
     }
     serde_json::from_slice(body).context("控制接口响应无效")
 }
+#[cfg(any(windows, test))]
+const SIDECAR_PIPE: &str = r"\\.\pipe\verge-mihomo-sidecar-release-";
+#[cfg(any(windows, test))]
+const SERVICE_PIPE: &str = r"\\.\pipe\verge-mihomo-production-";
+
+// Verge Rev 2.6 can override the YAML pipe with -ext-ctl-pipe when its
+// service starts Mihomo. Only try the paired name for this exact owner.
+// Never enumerate other users' pipes or retry a write on another endpoint.
+#[cfg(any(windows, test))]
+fn resolve_pipe(configured: &str, missing: impl Fn(&str) -> bool) -> String {
+    let other = if let Some(owner) = configured.strip_prefix(SIDECAR_PIPE) {
+        Some((SERVICE_PIPE, owner))
+    } else {
+        configured
+            .strip_prefix(SERVICE_PIPE)
+            .map(|owner| (SIDECAR_PIPE, owner))
+    };
+    if let Some((prefix, owner)) = other {
+        if owner.len() == 64 && owner.bytes().all(|c| c.is_ascii_hexdigit()) && missing(configured)
+        {
+            let candidate = format!("{prefix}{owner}");
+            if !missing(&candidate) {
+                return candidate;
+            }
+        }
+    }
+    configured.into()
+}
+
+#[cfg(windows)]
+fn pipe_missing(name: &str) -> bool {
+    use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: wide is NUL-terminated and remains alive until the call returns.
+    // A busy pipe or a permissions error must not trigger a switch.
+    let ready = unsafe { WaitNamedPipeW(wide.as_ptr(), 50) };
+    ready == 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound
+}
+
 #[derive(Clone)]
 pub struct Controller {
-    pub endpoint: String,
+    endpoint: String,
     secret: String,
 }
 impl Controller {
     pub fn from(cfg: &Value) -> Result<Self> {
         #[cfg(windows)]
-        if let Some(p) = cfg["external-controller-pipe"]
-            .as_str()
-            .filter(|s| s.starts_with(r"\\.\pipe\verge-mihomo-") && !s[9..].contains(['\\', '/']))
-        {
+        if let Some(p) = cfg["external-controller-pipe"].as_str().filter(|s| {
+            s.starts_with(r"\\.\pipe\verge-mihomo-") && !s[9..].contains(['\\', '/', '\0'])
+        }) {
             return Ok(Self {
-                endpoint: p.into(),
+                endpoint: resolve_pipe(p, pipe_missing),
                 secret: String::new(),
             });
         }
@@ -127,6 +165,19 @@ impl Controller {
             secret: secret.into(),
         })
     }
+    pub fn transport(&self) -> &'static str {
+        #[cfg(windows)]
+        if self.endpoint.starts_with(SERVICE_PIPE) {
+            return "servicePipe";
+        } else if self.endpoint.starts_with(r"\\.\pipe\") {
+            return "pipe";
+        }
+        #[cfg(unix)]
+        if self.endpoint.starts_with('/') {
+            return "unix";
+        }
+        "http"
+    }
     fn open(&self, limit: Duration) -> Result<Box<dyn Channel>> {
         #[cfg(windows)]
         if self.endpoint.starts_with(r"\\.\pipe\") {
@@ -153,9 +204,12 @@ impl Controller {
     pub fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
         // A hung controller must not stop the monitor from reporting an outage.
         let limit = Duration::from_secs(if method == "PUT" { 15 } else { 3 });
-        let stream = self
-            .open(limit)
-            .context("无法连接 Clash Verge Rev，请先启动客户端并启用规则模式")?;
+        let stream = self.open(limit).with_context(|| match self.transport() {
+            "pipe" | "servicePipe" => {
+                "已找到 Clash Verge Rev 配置，暂时无法连接内核管道，将自动重试"
+            }
+            _ => "无法连接 Clash Verge Rev，请检查内核是否正在运行",
+        })?;
         #[cfg(windows)]
         if self.endpoint.starts_with(r"\\.\pipe\") {
             // Synchronous named pipes have no socket timeouts. Run only this
@@ -202,5 +256,35 @@ impl Controller {
             Some(&json!({"payload":serde_json::to_string(cfg)?})),
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefers_configured_pipe_and_tracks_service_switches() {
+        let owner = "a0B1".repeat(16);
+        let sidecar = format!("{SIDECAR_PIPE}{owner}");
+        let service = format!("{SERVICE_PIPE}{owner}");
+        assert_eq!(resolve_pipe(&sidecar, |_| false), sidecar);
+        assert_eq!(resolve_pipe(&sidecar, |_| true), sidecar);
+        assert_eq!(resolve_pipe(&sidecar, |p| p != service), service);
+        assert_eq!(resolve_pipe(&service, |p| p != sidecar), sidecar);
+        let other_user = format!("{SERVICE_PIPE}{}", "f".repeat(64));
+        assert_eq!(resolve_pipe(&sidecar, |p| p != other_user), sidecar);
+    }
+
+    #[test]
+    fn skips_unrecognized_pipe_formats() {
+        for name in [
+            format!("{SIDECAR_PIPE}{}", "a".repeat(63)),
+            format!("{SIDECAR_PIPE}{}", "f".repeat(65)),
+            format!("{SIDECAR_PIPE}{}", "z".repeat(64)),
+            format!(r"\\.\pipe\other-{}", "b".repeat(64)),
+        ] {
+            assert_eq!(resolve_pipe(&name, |_| panic!("unexpected probe")), name);
+        }
     }
 }

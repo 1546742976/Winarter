@@ -45,7 +45,7 @@ function useController() {
     [busy, setBusy] = useState(false),
     [loadingApps, setLoadingApps] = useState(true);
   const writing = useRef(false),
-    polling = useRef(false),
+    polling = useRef(0),
     scanning = useRef(false),
     sequence = useRef(0),
     editRev = useRef(0);
@@ -59,8 +59,10 @@ function useController() {
   };
   const say = (e: unknown) => tell(String(e));
   const refresh = async (force = false) => {
-    if (polling.current || writing.current) return;
-    polling.current = true;
+    if ((polling.current && !force) || writing.current) return;
+    // A manual check supersedes an in-flight background snapshot.
+    if (force) sequence.current++;
+    polling.current++;
     const seq = sequence.current;
     try {
       const s = await rpc<State>(force ? "refresh" : "state");
@@ -71,7 +73,7 @@ function useController() {
     } catch (e) {
       if (seq === sequence.current) setError(String(e));
     } finally {
-      polling.current = false;
+      polling.current--;
     }
   };
   const scan = async () => {

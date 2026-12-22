@@ -44,6 +44,7 @@ export type State = {
   applied: boolean;
   mode: string;
   version: string;
+  transport: "" | "servicePipe" | "pipe" | "unix" | "http";
   targets: string[];
   suggestion: string;
   processOff: boolean;
@@ -77,6 +78,7 @@ export const blank: State = {
   applied: false,
   mode: "",
   version: "",
+  transport: "",
   targets: [],
   suggestion: "",
   processOff: false,

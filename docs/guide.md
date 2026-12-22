@@ -8,9 +8,9 @@
 
 | 系统 | 命令 |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\Winarter-0.1.0-windows-x64.exe -Algorithm SHA256` |
-| macOS 终端 | `shasum -a 256 Winarter-0.1.0-macos-universal.dmg` |
-| Linux 终端 | `sha256sum Winarter-0.1.0-linux-x64.AppImage` |
+| Windows PowerShell | `Get-FileHash .\Winarter-0.1.1-windows-x64.exe -Algorithm SHA256` |
+| macOS 终端 | `shasum -a 256 Winarter-0.1.1-macos-universal.dmg` |
+| Linux 终端 | `sha256sum Winarter-0.1.1-linux-x64.AppImage` |
 
 校验值用于核对下载内容。如果系统安全策略禁止安装未签名或未公证的应用，请使用组织允许的安装方式。
 
@@ -21,12 +21,14 @@
 ## 接入 Clash Verge Rev
 
 1. 启动 Clash Verge Rev，激活订阅并选择规则模式。流量必须先进入 Mihomo。只启用系统代理时，部分程序会绕过系统设置。
-2. 打开 Winarter 的「设置」。自动检测使用当前用户的默认数据目录。Windows 优先使用本机管道，macOS 和 Linux 优先使用本机套接字。若没有可用的本机接口，才需要配置只监听 `127.0.0.1` 且带密钥的控制器。
+2. 打开 Winarter 的「设置」。看到「已连接 Clash Verge Rev」和内核版本，就说明已检测成功。Windows 自动识别普通模式和服务模式的本机管道，使用这两种模式时无需开启 HTTP 控制端口。macOS 和 Linux 优先使用本机套接字。只有配置中没有本机管道或套接字时，才会尝试带密钥的回环控制器。
 3. 查看建议的默认代理或手动选择已有策略组 / 节点。点「备份并接入」，核对确认框中的名称。尽量选明确通向代理的组。指向直连的选择器不会被当作可用代理。
 4. 顶栏显示「规则已加载」说明内核加载了规则入口。打开新连接并在「网络监控」核对进程、域名和实际出口。客户端没有上报进程名或域名时，部分匹配和验证会受限。
 5. 如需系统保护，在 Windows 的「安全保护」页点击「安装服务」，核对系统授权提示。拒绝授权仍可编辑和导出规则。
 
-Winarter 只修改当前订阅独享的扩展脚本，保留原有 `main` 逻辑。没有独立脚本、多个订阅共用脚本、使用全局脚本或检测到外部修改时，会停止写入。请在 Verge 中为该订阅准备独立的扩展脚本。便携版及自定义目录当前需要使用导出方式。
+检测成功时可以看到内核模式和可选策略数量。点击「备份并接入」并确认后，Winarter 才会写入规则。若看到「已找到配置，等待内核连接」，请确认 Clash Verge Rev 内核正在运行，或在它重启后点击「重新检测」。Winarter 也会自动重试。
+
+Winarter 使用当前用户的默认数据目录，只修改当前订阅独享的扩展脚本，保留原有 `main` 逻辑。没有独立脚本、多个订阅共用脚本、使用全局脚本或检测到外部修改时，会停止写入。请在 Verge 中为该订阅准备独立的扩展脚本。便携版及自定义目录当前需要使用导出方式。
 
 ## 规则和顺序
 

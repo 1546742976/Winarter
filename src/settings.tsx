@@ -31,14 +31,36 @@ export function Options({ guard }: { guard: boolean }) {
   const [proxy, setProxy] = useState(p.defaultProxy);
   const chosenProxy = proxy.trim() || (state.online ? state.suggestion : "");
   const [code, setCode] = useState("");
+  const [detecting, setDetecting] = useState(false);
+  const mode = state.mode.toLowerCase();
+  const modeLabel =
+    { rule: "规则模式", global: "全局模式", direct: "直连模式" }[mode] ||
+    state.mode;
+  const transport = {
+    servicePipe: "服务模式",
+    pipe: "本机管道",
+    unix: "本机套接字",
+    http: "本机 HTTP",
+    "": "",
+  }[state.transport];
   const [system, setSystem] = useState({
     autostart: false,
     verge: false,
     platform: "",
   });
-  useEffect(() => {
+  const loadOptions = () =>
     rpc<typeof system>("options").then(setSystem).catch(say);
+  useEffect(() => {
+    loadOptions();
   }, []);
+  async function detect() {
+    setDetecting(true);
+    try {
+      await Promise.all([refresh(true), loadOptions()]);
+    } finally {
+      setDetecting(false);
+    }
+  }
   useEffect(() => setProxy(p.defaultProxy), [p.defaultProxy]);
   const task = (op: string, fields: object, message: string) =>
     run(async () => {
@@ -154,34 +176,35 @@ export function Options({ guard }: { guard: boolean }) {
       <div className="heading">
         <h1>设置</h1>
         <small>Winarter v{pkg.version}</small>
-        <button className="push" onClick={() => refresh(true)}>
+        <button className="push" onClick={detect} disabled={detecting}>
           <RefreshCw size={15} />
-          重新检测
+          {detecting ? "检测中…" : "重新检测"}
         </button>
       </div>
       <h2 className="sectionTitle">Clash Verge Rev</h2>
       <section className="panel settings">
         <Setting
           name={
-            state.linked
-              ? "已接入当前配置"
-              : state.online
-                ? "检测到运行中的内核"
-                : system.verge
-                  ? "检测到本机配置"
-                  : "未找到运行配置"
+            state.online
+              ? state.linked
+                ? "已接入当前配置"
+                : "已连接 Clash Verge Rev"
+              : system.verge
+                ? "已找到配置，等待内核连接"
+                : "未找到运行配置"
           }
           description={
             state.online
-              ? "Mihomo " +
-                state.version +
-                " · " +
-                state.mode +
-                " 模式" +
-                (state.mode.toLowerCase() === "rule"
-                  ? ""
-                  : "，请先切换到规则模式")
-              : "请先打开 Clash Verge Rev 并选择订阅。优先通过本机管道连接，或开启带密钥的 127.0.0.1 控制接口。"
+              ? [
+                  "Mihomo " + state.version,
+                  transport,
+                  modeLabel,
+                  state.targets.length + " 个策略组或节点",
+                  mode !== "rule" && "请先切换到规则模式",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+              : "请打开 Clash Verge Rev 并激活订阅。Winarter 会自动重试连接，也可以点击「重新检测」。"
           }
         >
           {state.linked ? (
@@ -212,7 +235,7 @@ export function Options({ guard }: { guard: boolean }) {
           ) : (
             <button
               className="primary"
-              disabled={!state.online || state.mode.toLowerCase() !== "rule"}
+              disabled={!state.online || mode !== "rule"}
               onClick={() =>
                 confirm(
                   "接入当前订阅？",

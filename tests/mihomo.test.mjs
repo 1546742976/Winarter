@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, basename } from "node:path";
-import { randomUUID, randomInt } from "node:crypto";
+import { randomBytes, randomUUID, randomInt } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { parse } from "yaml";
 const core =
@@ -246,9 +246,12 @@ test(
         body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(3000),
       });
+    let servicePipe;
     const start = async (config) => {
       writeFileSync(file, JSON.stringify(config));
-      child = spawn(core, ["-d", home, "-f", file], { windowsHide: true });
+      const args = ["-d", home, "-f", file];
+      if (servicePipe) args.push("-ext-ctl-pipe", servicePipe);
+      child = spawn(core, args, { windowsHide: true });
       for (let out of [child.stdout, child.stderr])
         out.on("data", (s) => (log += s));
       for (let i = 0; i < 100 && child.exitCode === null; i++) {
@@ -354,10 +357,22 @@ test(
           ],
         }),
       );
-      if (process.platform === "win32" && !process.env.TEST_HTTP)
+      if (process.platform === "win32" && !process.env.TEST_HTTP) {
+        // Verge Rev 2.6 writes a sidecar pipe to YAML, but its Windows
+        // service overrides it on the command line with the same owner ID.
+        const owner = randomBytes(32).toString("hex");
         base["external-controller-pipe"] =
-          "\\\\.\\pipe\\verge-mihomo-sidecar-release-" + randomUUID();
-      writeFileSync(runtime, JSON.stringify(base));
+          "\\\\.\\pipe\\verge-mihomo-sidecar-release-" + owner;
+        servicePipe = "\\\\.\\pipe\\verge-mihomo-production-" + owner;
+      }
+      // Only this test runner knows the private TCP port. Winarter must
+      // discover the service pipe even when HTTP control is disabled.
+      writeFileSync(
+        runtime,
+        JSON.stringify(
+          servicePipe ? { ...base, "external-controller": "" } : base,
+        ),
+      );
       await start(base);
       const worker = spawn(desktop, ["--worker"], {
         env: { ...process.env, WINARTER_TEST_ROOT: home },
@@ -390,6 +405,7 @@ test(
         };
         let state = await rpc("state");
         assert.ok(state.online, state.fault);
+        assert.equal(state.transport, servicePipe ? "servicePipe" : "http");
         assert.ok(state.targets.includes("Route"));
         state = await rpc("save", { rev: state.rev, policy });
         state = await rpc("link", { rev: state.rev });
@@ -499,10 +515,15 @@ test(
           ),
         );
         await stop();
+        servicePipe = undefined;
         writeFileSync(runtime, JSON.stringify(vanished));
         await start(vanished);
         state = await rpc("refresh");
         assert.equal(state.applied, true, state.fault);
+        assert.equal(
+          state.transport,
+          base["external-controller-pipe"] ? "pipe" : "http",
+        );
         assert.ok(state.warnings.some((w) => w.includes("REJECT")));
         await assert.rejects(
           check("github.com", "PROXY"),

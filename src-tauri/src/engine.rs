@@ -323,6 +323,9 @@ impl Engine {
                 }
             }
             Err(e) => {
+                // A mode switch restarts Mihomo on the other pipe. Re-read
+                // the controller on the next poll without replaying any edit.
+                self.refresh_needed = self.online;
                 self.online = false;
                 self.applied = false;
                 self.conns.clear();
@@ -387,6 +390,7 @@ impl Engine {
         json!({
             "policy":self.db.policy, "rev":self.db.rev, "linked":self.db.link.is_some(),
             "online":self.online, "applied":self.applied, "mode":self.mode, "version":self.version,
+            "transport":self.api.as_ref().filter(|_| self.online).map(Controller::transport).unwrap_or_default(),
             "targets":self.names, "suggestion":suggestion, "processOff":self.process_off,
             "warnings":self.alerts, "fault":self.fault, "guard":self.guard,
             "speed":self.speed, "totals":self.totals,
