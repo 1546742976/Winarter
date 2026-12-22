@@ -51,7 +51,8 @@ jobs:
         id: debug
         shell: pwsh
         run: |
-          $env:TAURI_CONFIG=Get-Content -Raw tests/webview.json
+          $env:TAURI_CONFIG=node tests/stage-webview.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --manifest-path src-tauri/Cargo.toml --bins --example winarter-rules --features tauri/custom-protocol
       - run: python tests/desktop_smoke.py
       - name: Verify named pipe, actual registered browser extension and recovery

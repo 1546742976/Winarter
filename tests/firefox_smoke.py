@@ -47,10 +47,6 @@ def make_addon(root, home):
               select.dispatchEvent(new Event('change', {bubbles:true}));
               setTimeout(() => [...document.querySelectorAll('button')].find(b => b.innerText === '代理')?.click(),100);
             }
-            if (document.querySelector('[role=status]')?.innerText.includes('已加载')) {
-              const rules = await browser.declarativeNetRequest.getDynamicRules();
-              document.title = rules.length ? 'Filtered' : 'Applied';
-            }
           }, 150);
         """)
     return path
@@ -83,52 +79,44 @@ def firefox_test(root, home, proxy, direct):
         wait = WebDriverWait(driver, 15, poll_frequency=.2)
         main = driver.current_window_handle
 
-        def visit(name, want):
+        def visit(name, want, transition=False):
             url = f'http://{name}:{direct}/check?t={time.time_ns()}'
-            try:
-                driver.get(url)
-            except WebDriverException as exc:
-                if want == 'BLOCK' and any(s in exc.msg.lower() for s in ('blocked', 'denied', 'ns_error_content_blocked')):
-                    print('Firefox', name, '-> BLOCK')
-                    return
-                raise
-            actual = driver.find_element(By.TAG_NAME, 'body').text.strip()
-            assert actual == want, (name, actual[:140], want)
+            deadline = time.monotonic() + (15 if transition else 0)
+            while True:
+                try:
+                    driver.get(url + '&n=' + str(time.time_ns()))
+                    actual = driver.find_element(By.TAG_NAME, 'body').text.strip()
+                except WebDriverException as exc:
+                    if not any(s in exc.msg.lower() for s in ('blocked', 'denied', 'ns_error_content_blocked')):
+                        raise
+                    actual = 'BLOCK'
+                if actual == want:
+                    break
+                if time.monotonic() >= deadline:
+                    raise AssertionError((name, actual[:160], want))
+                time.sleep(.35)
             print('Firefox', name, '->', actual)
 
         visit('firefox.route.test', 'DIRECT')
         addon = driver.install_addon(str(path), temporary=True)
         assert addon == 'winarter@winarter.local'
-        popup = wait.until(lambda d: next((w for w in d.window_handles if w != main), None))
-        # Do not change the active tab while the popup is saving the rule.
+        wait.until(lambda d: any(w != main for w in d.window_handles))
+        # Stay on the ordinary web page. Verify the effect of the click in the
+        # worker database and on the wire, without automating a privileged tab.
         state = home / 'data/state.json'
-        try:
-            wait.until(lambda _: any(r['domain'] == 'firefox.route.test' and r['app'] == 'firefox.exe'
-                                     for r in json.loads(state.read_text(encoding='utf8'))['policy']['rules']))
-        except Exception:
-            driver.switch_to.window(popup)
-            print("Popup:", driver.find_element(By.TAG_NAME, 'body').text[:400], flush=True)
-            raise
-
-        def filtering(title):
-            driver.switch_to.window(popup)
-            wait.until(lambda d: d.title == title)
-            driver.switch_to.window(main)
-
-        filtering("Applied")
+        wait.until(lambda _: any(r['domain'] == 'firefox.route.test' and r['app'] == 'firefox.exe'
+                                 for r in json.loads(state.read_text(encoding='utf8'))['policy']['rules']))
         visit('firefox.route.test', 'PROXY')
         print("FIREFOX_TABS")
         assert input() == 'ok'
         visit('guard.test', 'DIRECT')
         print("OFFLINE")
         assert input() == 'ok'
-        filtering("Filtered")
-        visit('guard.test', 'BLOCK')
+        visit('guard.test', 'BLOCK', transition=True)
         visit('sub.guard.test', 'BLOCK')
         visit('docs.guard.test', 'DIRECT')
         print("ONLINE")
         assert input() == 'ok'
-        filtering("Applied")
-        visit('guard.test', 'DIRECT')
+        visit('guard.test', 'DIRECT', transition=True)
         driver.uninstall_addon(addon)
         print('Firefox popup, native messaging, shared tabs, scoped proxy and site protection passed')

@@ -59,6 +59,7 @@ Remove-Item Env:TAURI_CONFIG
 - `firefox_smoke.py` 仅在 GitHub 临时 Windows 机器上启动 Firefox 和 GeckoDriver。测试脚本在扩展副本中预授予标签权限并操作弹窗，检查本机通信、当前浏览器专用规则、标签同步和拦截恢复。发布包不包含测试代码。
 - `desktop_smoke.py` 检查七个页面、不同窗口大小、保存、批量添加、匹配预测、拖拽排序和冲突修复。页面调用独立 Rust 后台，安装列表为测试数据。Rust 单元测试另行建立真实的回环 TCP 连接，验证当前程序能被识别为正在联网。
 - `webview_smoke.py` 检查隐藏的 Windows WebView2 桌面窗口、Tauri 通信、拖拽制造冲突、忽略并保存及一键修复后的落盘结果。需要按上面命令把页面嵌入调试程序。
+- GitHub 临时机器上的隐藏窗口使用 `stage-webview.mjs` 在独立前端副本内加入操作脚本，使用真实 WebView2 和 Tauri 接口验证保存结果。它只在空白的隔离测试环境运行。发版用的 `dist` 不包含操作脚本。
 - `preview.py` 使用独立样例生成文档截图。正式程序不会载入样例。
 - `windows_package.ps1` 限定在一次性 GitHub 托管 Windows 机器上。安装与移除保护服务，用临时测试程序和对照程序核对真实外连结果。不要在日常电脑上运行。
 - Mac 构建机用 Xcode 打包 Safari 扩展，用 Swift 客户端向实际 Rust 后台发送测试消息。浏览器权限、不同发行版桌面环境和 Apple 公证需要单独验收。

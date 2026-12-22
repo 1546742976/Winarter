@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createServer, request } from "node:http";
 import { createConnection, createServer as createStreamServer } from "node:net";
+import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { runInNewContext } from "node:vm";
@@ -16,7 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, basename } from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomInt } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { parse } from "yaml";
 const core =
@@ -42,6 +43,28 @@ async function free() {
   let port = await listen(s);
   s.close();
   return port;
+}
+async function mixedPort() {
+  // Windows uses different excluded ranges for UDP and TCP. The mixed
+  // listener needs both. Keep it outside the default ephemeral port range.
+  for (let i = 0; i < 40; i++) {
+    const candidate = randomInt(12000, 45000);
+    const udp = createSocket("udp4");
+    const tcp = createStreamServer();
+    try {
+      udp.bind(candidate, host);
+      await once(udp, "listening");
+      tcp.listen(candidate, host);
+      await once(tcp, "listening");
+      return candidate;
+    } catch (error) {
+      if (!["EACCES", "EADDRINUSE"].includes(error.code)) throw error;
+    } finally {
+      if (tcp.listening) tcp.close();
+      udp.close();
+    }
+  }
+  throw Error("Could not allocate loopback proxy port");
 }
 function listening(port) {
   return new Promise((resolve) => {
@@ -151,7 +174,7 @@ test(
     }
     const target = await listen(direct),
       up = await listen(relay),
-      port = await free(),
+      port = await mixedPort(),
       api = await free(),
       secret = randomUUID();
     const names = [

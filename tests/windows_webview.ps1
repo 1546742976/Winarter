@@ -23,5 +23,6 @@ if (!(Get-WinarterTestRuntime)) {
     if (!(Get-WinarterTestRuntime)) { throw "WebView2 setup failed ($($setup.ExitCode))" }
 }
 Write-Host "Testing WebView2 $(Get-WinarterTestRuntime)"
+$env:WINARTER_EMBEDDED_TEST = '1'
 python tests/webview_smoke.py
 if ($LASTEXITCODE -ne 0) { throw 'WebView2 integration failed' }

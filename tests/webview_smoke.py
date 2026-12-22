@@ -26,8 +26,26 @@ def smoke(tmp):
                WEBVIEW2_USER_DATA_FOLDER=str(home / 'WebView'),
                WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-address=127.0.0.1 --remote-debugging-port='
                + endpoint.split(':')[1] + ' --disable-background-networking --no-first-run')
+    embedded = os.environ.get("WINARTER_EMBEDDED_TEST") == '1'
+    if embedded:
+        env.pop('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')
     proc = subprocess.Popen([EXE], env=env, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
+        if embedded:
+            db = home / 'data/state.json'
+            try:
+                proc.wait(75)
+            except subprocess.TimeoutExpired:
+                version = json.loads(db.read_text(encoding='utf8'))['rev'] if db.exists() else 0
+                raise RuntimeError(f'WebView2 did not finish at revision {version}') from None
+            assert proc.returncode == 0 and db.exists(), 'No embedded UI result'
+            raw = db.read_text(encoding='utf8')
+            policy = json.loads(raw)['policy']
+            assert 'private-path' not in raw
+            assert policy['manual'] and policy['historyPaused'], 'WebView did not finish all steps'
+            assert [(r['domain'],r['action']) for r in policy['rules']] == [('docs.example.org','direct'),('example.org','proxy')]
+            print('Embedded WebView2: IPC, website rules, drop, conflict repair and privacy passed')
+            return
         with sync_playwright() as p:
             seen = []
             for _ in range(110):
