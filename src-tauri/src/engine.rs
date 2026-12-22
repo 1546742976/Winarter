@@ -1,5 +1,6 @@
 use crate::{
     discovery,
+    games::{self, Accelerator, Routes},
     http::Controller,
     rules::*,
     storage,
@@ -35,6 +36,9 @@ pub struct Engine {
     synced_runtime: Option<std::time::SystemTime>,
     alerts: Vec<String>,
     conns: Vec<Value>,
+    game_sample: Option<(Instant, games::Report)>,
+    accelerators: Vec<Accelerator>,
+    routes: Routes,
     history: Vec<String>,
     active_ids: HashSet<String>,
     history_fault: bool,
@@ -131,6 +135,11 @@ impl Engine {
     }
     fn preferences_only(&self, p: &Policy) -> bool {
         let mut old = self.db.policy.clone();
+        for (r, new) in old.rules.iter_mut().zip(&p.rules) {
+            r.game_ports = new.game_ports;
+            r.game_mode = new.game_mode.clone();
+            r.accelerator.clone_from(&new.accelerator);
+        }
         old.history = p.history;
         old.history_paused = p.history_paused;
         old.protect = p.protect;
@@ -163,6 +172,7 @@ impl Engine {
             next = staged;
             self.alerts = done.warnings;
             self.applied = linked;
+            self.routes.reset();
             self.synced_runtime = runtime_stamp();
             if !linked {
                 self.failed.clear();
@@ -214,11 +224,17 @@ impl Engine {
                 );
                 let live = api.get("/rules")?;
                 let rows = live["rules"].as_array().context("内核没有返回规则")?;
+                let session = rows.first().is_some_and(|v| {
+                    v["proxy"] == verge::SESSION && v["extra"]["disabled"] != true
+                });
+                self.routes.observe(session);
                 let present = if self.db.lines.is_empty() {
                     rows.iter().any(|v| v["proxy"] == KEY)
                 } else {
-                    rows.first()
-                        .is_some_and(|v| v["proxy"] == KEY && v["extra"]["disabled"] != true)
+                    session
+                        || rows
+                            .first()
+                            .is_some_and(|v| v["proxy"] == KEY && v["extra"]["disabled"] != true)
                 };
                 self.applied =
                     self.mode.eq_ignore_ascii_case("rule") && (present != self.db.lines.is_empty());
@@ -301,6 +317,62 @@ impl Engine {
             }
         }
     }
+    #[cfg(windows)]
+    pub(crate) fn should_scan_games(&self) -> bool {
+        self.desktop.is_some()
+            || self.routes.needed()
+            || self
+                .db
+                .policy
+                .rules
+                .iter()
+                .any(|r| r.game_ports && !r.disabled)
+    }
+    #[cfg(windows)]
+    pub(crate) fn games_detected(&mut self, sample: games::Report) {
+        self.game_sample = Some((Instant::now(), sample));
+    }
+    fn update_games(&mut self) {
+        self.accelerators = self
+            .game_sample
+            .as_ref()
+            .filter(|(t, _)| t.elapsed() < Duration::from_secs(9))
+            .map(|(_, sample)| sample.devices(&mut self.conns))
+            .unwrap_or_default();
+        for c in &mut self.conns {
+            if let Some(fields) = c.as_object_mut() {
+                fields.remove("loopback");
+            }
+        }
+        if !self.online || !self.applied {
+            return;
+        }
+        if let (Some(api), Some(link)) = (&self.api, &self.db.link) {
+            if self.routes.needed()
+                || (!self.accelerators.is_empty()
+                    && self
+                        .db
+                        .policy
+                        .rules
+                        .iter()
+                        .any(|r| r.game_ports && !r.disabled))
+            {
+                let devices = if self.process_off {
+                    &[][..]
+                } else {
+                    self.accelerators.as_slice()
+                };
+                self.routes.sync(
+                    api,
+                    link,
+                    &self.db.lines,
+                    &self.db.policy,
+                    devices,
+                    self.mixed_port,
+                );
+            }
+        }
+    }
     pub fn tick(&mut self) {
         if self.desktop.is_some_and(|t| t.elapsed().as_secs() > 12)
             && crate::broker::single("desktop.lock").is_ok()
@@ -341,6 +413,7 @@ impl Engine {
                 self.fault = format!("连接异常 · {e}");
             }
         }
+        self.update_games();
         self.guard = crate::guard::notify(
             &self.db.policy,
             self.db.link.is_some(),
@@ -402,6 +475,9 @@ impl Engine {
             "targets":self.names, "suggestion":suggestion, "processOff":self.process_off,
             "warnings":self.alerts, "fault":self.fault, "guard":self.guard,
             "speed":self.speed, "totals":self.totals,
+            "accelerators":self.accelerators, "gameRoutes":if self.applied {self.routes.active.as_slice()}else{&[]},
+            "gameError":self.routes.error,
+            "gameLibrary":self.game_sample.as_ref().filter(|(t,_)|t.elapsed()<Duration::from_secs(9)).map(|(_,s)|s.games.as_slice()).unwrap_or_default(),
             "connections":self.conns.iter().take(1000).collect::<Vec<_>>(),
             "connectionCount":self.conns.len(), "history":self.history, "historyFault":self.history_fault, "tabs":tabs,
             "browsers":self.tabs.len(), "conflicts":self.conflicts
@@ -474,6 +550,7 @@ impl Engine {
                 next.rev += 1;
                 verge::detach_offline(&self.db.link, || storage::save("state.json", &next))?;
                 self.db = next;
+                self.routes.reset();
                 self.applied = false;
                 self.failed.clear();
                 self.alerts.clear();
@@ -542,6 +619,9 @@ impl Engine {
                 return Ok(json!(true));
             }
             "shutdown" => {
+                if let (Some(api), Some(link)) = (&self.api, &self.db.link) {
+                    self.routes.stop(api, link, &self.db.lines)?;
+                }
                 self.exiting = true;
                 self.close_ui();
                 self.guard = crate::guard::notify(&self.db.policy, false, false, true);

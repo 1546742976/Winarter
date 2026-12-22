@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, fs, path::PathBuf};
 
 const BEGIN: &str = "// Winarter managed v1\n";
+pub(crate) const SESSION: &str = "winarter-game-ports-v1";
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Link {
     pub profile: String,
@@ -232,6 +233,75 @@ fn matches_live(api: &Controller, lines: &[String]) -> Result<bool> {
         .iter()
         .any(|x| x["proxy"] == KEY || x["payload"] == KEY);
     Ok(has != lines.is_empty())
+}
+
+// A session is a RAM-only replacement for our own sub-rule. It never goes
+// into the subscription script, backups, export or state.json.
+pub(crate) fn game_routes(
+    api: &Controller,
+    link: &Link,
+    stable: &[String],
+    temporary: Option<&[String]>,
+) -> Result<()> {
+    let owned = || -> Result<()> {
+        let p = current()?;
+        ensure!(
+            p.id == link.profile
+                && p.file == link.file
+                && fs::read_to_string(p.path)? == link.installed,
+            "订阅发生变化，已停止同步游戏端口"
+        );
+        Ok(())
+    };
+    owned()?;
+    let mut base = runtime()?;
+    let entry = ENTRY.replace(KEY, SESSION);
+    ensure!(
+        !stable.is_empty()
+            && base["sub-rules"].get(SESSION).is_none()
+            && !base["rules"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r == &entry)),
+        "游戏子规则名称冲突"
+    );
+    strip(&mut base, true)?;
+    let stable_config = inject(&base, stable)?;
+    let mut proposed = stable_config.clone();
+    let mut expected = KEY;
+    if let Some(lines) = temporary {
+        let config = api.get("/configs")?;
+        ensure!(
+            config["mode"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("rule"))
+                && config["find-process-mode"] != "off",
+            "请启用规则模式和进程匹配"
+        );
+        proposed["rules"][0] = json!(entry);
+        proposed["sub-rules"]
+            .as_object_mut()
+            .context("子规则格式无效")?
+            .remove(KEY);
+        proposed["sub-rules"][SESSION] = json!(lines);
+        expected = SESSION;
+    }
+    let live = api.get("/rules")?;
+    let first = &live["rules"][0];
+    ensure!(
+        (first["proxy"] == KEY || first["proxy"] == SESSION) && first["extra"]["disabled"] != true,
+        "当前首条规则不属于 Winarter"
+    );
+    owned()?;
+    let result = api.reload(&proposed).and_then(|_| {
+        let live = api.get("/rules")?;
+        ensure!(live["rules"][0]["proxy"] == expected, "游戏端口加载未确认");
+        owned()
+    });
+    if result.is_err() && owned().is_ok() {
+        api.reload(&stable_config)
+            .context("游戏端口恢复失败，请重新激活订阅")?;
+    }
+    result
 }
 #[derive(Serialize, Deserialize)]
 struct Pending {

@@ -2,6 +2,26 @@
 use anyhow::Result;
 use winarter::rules::*;
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("games") {
+        let report = winarter::games::Scanner::default().scan();
+        let mut conns = winarter::verge::controller()
+            .and_then(|api| api.get("/connections"))
+            .map(|raw| winarter::discovery::connections(&raw))
+            .unwrap_or_default();
+        let mut detected = report.devices(&mut conns);
+        for booster in &mut detected {
+            booster.app = basename(&booster.app).to_owned();
+            booster.launcher.clear();
+            for game in &mut booster.games {
+                game.app = basename(&game.app).to_owned()
+            }
+        }
+        println!(
+            "{}",
+            serde_json::json!({"accelerators":detected,"gameCount":report.games.len(),"running":report.games.iter().filter(|g|g.running).map(|g|basename(&g.app)).collect::<Vec<_>>(),"attributed":conns.iter().filter(|c|c["gameApp"].is_string()).count()})
+        );
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("doctor") {
         let apps = winarter::discovery::discover();
         let cfg = winarter::verge::runtime()?;

@@ -16,6 +16,12 @@ pub enum Action {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub enum GameMode {
+    Direct,
+    Accelerate,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Rule {
     pub id: String,
     pub domain: String,
@@ -29,6 +35,13 @@ pub struct Rule {
     pub exact: bool,
     #[serde(default)]
     pub disabled: bool,
+    // Opt-in belongs to the game. Never store transient ports in the policy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub game_ports: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_mode: Option<GameMode>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accelerator: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
@@ -95,7 +108,7 @@ pub fn basename(s: &str) -> &str {
 }
 // A path such as "Program Files (x86)" is legal inside a logical AND.
 // Unbalanced parentheses could change the boundaries of the expression.
-fn valid_app(s: &str) -> bool {
+pub(crate) fn valid_app(s: &str) -> bool {
     if !safe(s) || s.contains(['*', '?']) {
         return false;
     }
@@ -175,7 +188,19 @@ impl Policy {
             );
             if r.domain.is_empty() {
                 r.exact = false
+            } else {
+                r.game_ports = false
             }
+            if !r.domain.is_empty() || r.action != Action::Direct {
+                r.game_mode = None;
+            }
+            if r.game_mode.is_none() {
+                r.accelerator.clear();
+            }
+            if r.game_mode == Some(GameMode::Direct) {
+                r.game_ports = false;
+            }
+            ensure!(valid_app(&r.accelerator), "加速器路径无效");
         }
         if !self.manual {
             self.rules.sort_by_key(|r| {
@@ -298,6 +323,9 @@ mod tests {
             backup: String::new(),
             exact: false,
             disabled: false,
+            game_ports: false,
+            game_mode: None,
+            accelerator: String::new(),
         }
     }
     #[test]

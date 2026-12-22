@@ -22,6 +22,8 @@ npm run tauri -- dev
 | `src-tauri/src/engine.rs` | 规则版本、运行状态、连接快照、历史和扩展操作 |
 | `src-tauri/src/broker.rs` | 独立的用户后台、经过鉴权的本机接口、浏览器本机通信 |
 | `src-tauri/src/guard.rs` | Windows 独立服务和动态 WFP 过滤 |
+| `src-tauri/src/games/`、`src-tauri/src/sockets.rs` | Windows 游戏和加速器识别、端口归属、临时分流和快捷方式 |
+| `src/games.tsx`、`src/gameLibrary.tsx`、`src/gameFlows.ts` | 游戏线路选择、转接状态和流量归类 |
 | `extension/`、`safari/` | 浏览器工具栏、域名过滤和 Safari 原生通信 |
 | `scripts/` | 扩展编译、安装、打包、校验和发布 |
 
@@ -34,6 +36,15 @@ npm run tauri -- dev
 在项目根目录运行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --example verge-status`，可以用 Winarter 的检测代码只读查询本机内核。输出包括内核版本、模式、连接方式、可选策略数量和是否具备独立订阅脚本。它不会接入订阅，也不输出管道名、节点名、访问记录或密钥。
 
 Windows 上的 Clash Verge Rev 2.6.0 在服务模式下会用启动参数覆盖运行配置里的管道名。Winarter 优先使用配置中的管道。仅当 Windows 报告该管道不存在，且名称符合已知格式时，才检查带有相同用户标识（64 个十六进制字符）的另一条管道。管道繁忙或拒绝访问时不会切换。每次重新检测会重新选择管道，单次规则操作的读取、更新和回滚始终使用同一条管道。
+
+## 游戏检测和验收
+
+Windows 运行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --example winarter-rules -- games` 可只读检查一次游戏和加速器。输出省略目录、连接地址和账号。后台在引擎锁之外读取安装清单、[文件产品名](https://learn.microsoft.com/en-us/windows/win32/api/winver/nf-winver-verqueryvaluew)及系统端口表。
+
+- 本地 TCP 要有[两端的进程、地址和端口](https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ns-tcpmib-mib_tcprow_owner_pid)，且加速器一端处于监听状态。[UDP 表](https://learn.microsoft.com/en-us/windows/win32/api/udpmib/ns-udpmib-mib_udprow_owner_pid)只提供本地端点归属，另需内核提供同地址族的回环连接和游戏进程。来源不唯一时跳过。
+- 添加客户端时先复用通用进程、安装信息和连接识别。需要同步外部节点端口的客户端还须有对应会话证据，不能把进程所有连接都分给游戏。临时规则使用 [Mihomo 逻辑规则](https://wiki.metacubex.one/config/rules/)，会话切换时核对订阅和首条规则，持久化脚本保留原状。
+- 仅桌面允许绑定或打开加速器。用 [IShellLinkW](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ishelllinkw) 读取快捷方式，校验目标和参数摘要后才通过 [ShellExecuteW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecutew) 打开已安装主程序。浏览器与 MCP 不提供此入口。
+- `tests/desktop_smoke.py` 对接隔离的 Rust 后台，模拟游戏库、客户端响应和连接数据。`tests/game-relay.mjs` 只在 GitHub Windows 验收机运行，通过两组独立测试进程和真实 Mihomo 验证转接、优先级、端口更换和退出恢复。第三方客户端的真实操作仍须单独核对。
 
 ## 隔离测试
 

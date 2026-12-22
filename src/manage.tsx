@@ -11,6 +11,7 @@ import { useApp } from "./store";
 import { rpc } from "./api";
 import { FlowSummary, useTrafficFilter } from "./traffic";
 import { AppProxy } from "./proxy";
+import { GameHint } from "./games";
 import {
   base,
   fresh,
@@ -512,6 +513,7 @@ export function Manage({ sites }: { sites: boolean }) {
                   : size(row.list.reduce((s, c) => s + c.download, 0))}
               </dd>
             </dl>
+            {!sites && <GameHint app={row.app} />}
             {!sites && <FlowSummary app={row.app} list={row.list} />}
             {!sites &&
               state.platform === "windows" &&
@@ -569,7 +571,20 @@ export function Editor({ initial }: { initial: Rule }) {
         if (!site && !r.app.trim()) return say("请选择应用");
         if (site && !r.domain.trim()) return say("请输入网站");
         upsert(
-          { ...r, domain: site ? r.domain : "", exact: site && r.exact },
+          {
+            ...r,
+            domain: site ? r.domain : "",
+            exact: site && r.exact,
+            gamePorts: !site && r.app === initial.app && !!r.gamePorts,
+            gameMode:
+              !site && r.app === initial.app && r.action === "direct"
+                ? r.gameMode
+                : undefined,
+            accelerator:
+              !site && r.app === initial.app && r.action === "direct"
+                ? r.accelerator || ""
+                : "",
+          },
           true,
         );
       }}
@@ -643,6 +658,27 @@ export function Editor({ initial }: { initial: Rule }) {
           </option>
         ))}
       </datalist>
+      {!site &&
+        r.app === initial.app &&
+        !(r.gameMode === "direct" && r.action === "direct") &&
+        (initial.gamePorts ||
+          state.accelerators?.some(
+            (p) =>
+              !p.ambiguous &&
+              p.games.some((g) => g.app === r.app && g.ports.length > 0),
+          )) && (
+          <label
+            className="check"
+            title="根据当前加速会话生成临时规则。切换会重载 Clash，仅处理指定加速进程的节点端口。"
+          >
+            <input
+              type="checkbox"
+              checked={!!r.gamePorts}
+              onChange={(e) => patch({ gamePorts: e.target.checked })}
+            />
+            让加速端口跟随游戏规则（重载 Clash）
+          </label>
+        )}
       <label>
         分流策略
         <select

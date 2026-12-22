@@ -27,8 +27,22 @@ def test(home):
         time.sleep(.1)
     ep = json.loads(state.read_text(encoding='utf8'))
     flows = []
+    accelerators = []
+    library = []
+    launches = []
+    bindings = set()
     helpers = []
     def rpc(obj):
+        if obj['op']=='gameClient':
+            # Never open an actual accelerator while running UI tests.
+            selected=(obj['game'],obj['client'])
+            key=(*selected,obj.get('kind'))
+            if obj['action']=='launch':
+                launches.append(key)
+                return dict(sent=key in bindings)
+            if obj['action']=='bind': bindings.add(key)
+            if obj['action']=='unbind': bindings.discard(key)
+            return {kind:(*selected,kind) in bindings for kind in ('start','stop')}
         if obj['op']=='apps':
             dates = ['2024-02-29','2026-02-01']+[None]*4
             return [dict(name=n,path='C:\\Apps\\'+n+'.exe',running=i<3,online=i<2,installed=True,installDate=dates[i])
@@ -45,9 +59,11 @@ def test(home):
         req=urllib.request.Request(f"http://127.0.0.1:{ep['port']}/rpc",data=json.dumps(obj).encode(),headers={'Authorization':'Bearer '+ep['token'],'Content-Type':'application/json'})
         opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
         result=json.load(opener.open(req,timeout=5))
-        if 'error' in result: raise RuntimeError(result['error'])
-        if flows and obj['op'] in ('state','save','refresh'):
-            result['data'].update(platform='windows',connections=flows,connectionCount=len(flows))
+        if 'error' in result:
+            print('Isolated RPC failure',obj['op'],result['error'])
+            raise RuntimeError(result['error'])
+        if obj['op'] in ('state','save','refresh'):
+            result['data'].update(platform='windows',connections=flows,connectionCount=len(flows),accelerators=accelerators,gameLibrary=library)
         return result['data']
     server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Quiet,directory=str(ROOT/'dist')))
     threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -216,6 +232,92 @@ def test(home):
             assert len([r for r in after if 'Widget' in r['app'] and r['action']=='proxy'])==3
             assert all(any(x==r for x in after) for r in saved)
             print('Grouped apps, installation order, inherited site filters and scoped batch actions passed')
+            # Use synthetic ports and paths only. Real ownership is covered by
+            # IP Helper tests and the isolated Windows Mihomo check.
+            client = r'C:\Games\Apex\r5apex_dx12.exe'
+            booster = r'C:\Tools\GuGuai\GuGuai.exe'
+            game=dict(app=client,name='Apex 英雄',links=[dict(network='tcp',gamePort=50211,acceleratorPort=39015)],
+                      ports=[dict(network='tcp',port=3060,active=True),dict(network='udp',port=4260,active=False)])
+            other=r'C:\Games\cs2.exe'
+            uu=r'C:\Apps\UU\UU.exe'
+            library.extend([dict(app=client,name=game['name'],source='Steam',running=True),
+                            dict(app=other,name='Counter-Strike 2',source='Steam',running=False)])
+            accelerators.append(dict(app=booster,launcher=booster,name='古怪加速器',running=True,games=[game],ambiguous=False))
+            accelerators.append(dict(app=uu,launcher=uu,name='网易 UU',running=False,games=[],ambiguous=False))
+            flows.extend([
+                dict(id='game-a',app=booster,host='node.test',gameName=game['name'],gameApp=client,accelerator='古怪加速器',
+                     network='tcp',sourcePort=55514,destinationPort=3060,chain=['DIRECT'],rule='fixture',download=5242880,upload=262144),
+                dict(id='game-b',app=booster,host='updater.test',network='tcp',sourcePort=55516,destinationPort=443,
+                     chain=['Relay A'],rule='fixture',download=1024,upload=256)])
+            tab('游戏加速')
+            card=page.locator('.gameCard')
+            expect(card).to_contain_text('50211')
+            expect(card).to_contain_text('39015')
+            expect(card).to_contain_text('配置值')
+            expect(card).to_contain_text('1 条连接')
+            game_search=page.get_by_label('搜索游戏、加速器或端口',exact=True)
+            game_search.fill('39015')
+            game_search.press('Enter')
+            expect(page.locator('.gameRow')).to_have_count(1)
+            expect(page.locator('.gameRow')).to_contain_text('Apex 英雄')
+            button('清空搜索').click()
+            button('设置游戏规则').click()
+            dialog=page.get_by_role('dialog')
+            dialog.get_by_role('button',name='保存到本地').click()
+            expect(card).to_contain_text('游戏规则 · 直连')
+            button('端口跟随游戏规则').click()
+            expect(dialog).to_contain_text('UDP 4260')
+            button('开启跟随').click()
+            expect(button('关闭端口跟随')).to_be_visible()
+            shot('games')
+            games_saved = rpc({'op':'state'})['policy']['rules']
+            assert [x['gamePorts'] for x in games_saved if x['app']==client]==[True]
+            assert not any(x['app']==booster for x in games_saved)
+            assert '39015' not in json.dumps(games_saved)
+            button('关闭端口跟随').click()
+            expect(button('端口跟随游戏规则')).to_be_visible()
+            button('查看流量').click()
+            expect(page.locator('.monitor')).to_contain_text('Apex 英雄')
+            expect(page.locator('.monitor')).to_contain_text('TCP 55514 → 3060')
+            expect(page.locator('.monitor')).not_to_contain_text('updater.test')
+            tab('网络监控')
+            button('仅加速流量').click()
+            expect(page.locator('.monitor > div:not(.header)')).to_have_count(1)
+            button('仅加速流量').click()
+            expect(page.locator('.monitor')).to_contain_text('updater.test')
+            tab('游戏加速')
+            expect(page.locator('.gameRow')).to_have_count(2)
+            expect(page.locator('.installedClients')).to_contain_text('网易 UU')
+            expect(page.get_by_label('Apex 英雄 加速器',exact=True)).to_have_value('')
+            assert not launches
+            button('Apex 英雄加速').click()
+            button('确认加速').click()
+            expect(button('Apex 英雄加速')).to_have_attribute('aria-pressed','true')
+            assert not launches  # Already connected to this game.
+            button('Apex 英雄直连').click()
+            button('确认直连').click()
+            expect(button('Apex 英雄直连')).to_have_attribute('aria-pressed','true')
+            expect(page.locator('.libraryStatus').first).to_contain_text('仍在转接')
+            expect(page.get_by_text('请在 古怪加速器 中停止加速「Apex 英雄」',exact=True)).to_be_visible()
+            assert launches==[(client,booster,'stop')]
+            page.get_by_label('Counter-Strike 2 加速器',exact=True).select_option(uu)
+            button('Counter-Strike 2 设置').click()
+            button('绑定加速快捷方式').click()
+            expect(button('解除加速快捷方式')).to_be_visible()
+            button('Counter-Strike 2加速').click()
+            expect(button('Counter-Strike 2加速')).to_have_attribute('aria-pressed','true')
+            expect(page.get_by_text('已向 网易 UU 发送加速请求，等待检测',exact=True)).to_be_visible()
+            assert launches[-1]==(other,uu,'start')
+            expect(page.locator('.libraryStatus').last).to_contain_text('等待加速器接管')
+            saved={r['app']:r for r in rpc({'op':'state'})['policy']['rules'] if not r['domain']}
+            assert saved[other]['gameMode']=='accelerate' and saved[other]['accelerator']==uu
+            assert saved[other]['gamePorts'] and saved[other]['action']=='direct'
+            assert saved[client]['gameMode']=='direct' and not saved[client].get('gamePorts')
+            button('Counter-Strike 2 设置').click()
+            shot('game-modes')
+            button('应用详情').click()
+            expect(page.locator('.gameHint')).to_contain_text('古怪加速器')
+            print('Game library, auto selection, client switching, shortcuts, flow filter and port ownership passed')
             tab('设置')
             button('暂停记录').click()
             expect(button('继续记录')).to_be_attached()
@@ -223,7 +325,7 @@ def test(home):
             expect(button('暂停记录')).to_be_attached()
             for w,h in [(900,620),(1440,900)]:
                 page.set_viewport_size({'width':w,'height':h})
-                for i,name in enumerate(['网络概览','应用管理','网站管理','规则管理','网络监控','安全保护','设置']):
+                for i,name in enumerate(['网络概览','应用管理','网站管理','规则管理','网络监控','安全保护','设置','游戏加速']):
                     tab(name)
                     shot(f'page-{i}-{w}')
             assert not errors,errors

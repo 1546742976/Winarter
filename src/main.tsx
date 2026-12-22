@@ -6,6 +6,7 @@ import {
   Globe,
   SlidersHorizontal,
   Activity,
+  Gamepad2,
   Shield,
   Settings,
   Search,
@@ -20,6 +21,7 @@ import { Provider, pages, useApp } from "./store";
 import { Dashboard } from "./dashboard";
 import { Manage, RuleList, Editor } from "./manage";
 import { Monitor, Options } from "./settings";
+import { Games } from "./games";
 import { frame, rpc } from "./api";
 import { base } from "./types";
 import { siteName, siteResults } from "./sites";
@@ -30,6 +32,7 @@ const icons = [
   Globe,
   SlidersHorizontal,
   Activity,
+  Gamepad2,
   Shield,
   Settings,
 ];
@@ -154,6 +157,8 @@ function App() {
       <RuleList />
     ) : page === "网络监控" ? (
       <Monitor />
+    ) : page === "游戏加速" ? (
+      <Games />
     ) : (
       <Options guard={page === "安全保护"} key={page} />
     );
@@ -179,6 +184,12 @@ function App() {
           </svg>
         </div>
         {pages.map((p, i) => {
+          if (
+            p === "游戏加速" &&
+            state.platform &&
+            state.platform !== "windows"
+          )
+            return null;
           const Icon = icons[i];
           return (
             <button
@@ -204,8 +215,12 @@ function App() {
           <Search size={16} />
           <input
             ref={search}
-            aria-label="搜索应用或域名"
-            placeholder="搜索应用或域名"
+            aria-label={
+              page === "游戏加速" ? "搜索游戏、加速器或端口" : "搜索应用或域名"
+            }
+            placeholder={
+              page === "游戏加速" ? "搜索游戏、加速器或端口" : "搜索应用或域名"
+            }
             autoComplete="off"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -214,9 +229,13 @@ function App() {
             onKeyDown={(e) => {
               if (e.key === "Enter" && q) {
                 if (
-                  ["应用管理", "网站管理", "规则管理", "网络监控"].includes(
-                    page,
-                  )
+                  [
+                    "应用管理",
+                    "网站管理",
+                    "规则管理",
+                    "网络监控",
+                    "游戏加速",
+                  ].includes(page)
                 )
                   search.current?.blur();
                 else quick(!foundApps.length && !!foundSites.length, q);
@@ -234,7 +253,7 @@ function App() {
           ) : (
             <kbd>Ctrl K</kbd>
           )}
-          {focus && q && (
+          {focus && q && page !== "游戏加速" && (
             <div className="results" onMouseDown={(e) => e.preventDefault()}>
               {foundApps.map((a) => (
                 <button key={a.path} onClick={() => quick(false, base(a.path))}>

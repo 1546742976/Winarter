@@ -163,6 +163,26 @@ pub fn serve() -> Result<()> {
     let auth = format!("Bearer {}", endpoint.token);
     let engine = Arc::new(Mutex::new(engine));
     let exit = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    {
+        let games = engine.clone();
+        let done = exit.clone();
+        std::thread::spawn(move || {
+            let mut scanner = crate::games::Scanner::default();
+            while !done.load(Ordering::Relaxed) {
+                // Process enumeration and file I/O must not hold the engine
+                // lock or stall the guard heartbeat.
+                let wanted = games.lock().is_ok_and(|e| e.should_scan_games());
+                if wanted {
+                    let sample = scanner.scan();
+                    if let Ok(mut e) = games.lock() {
+                        e.games_detected(sample)
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(if wanted { 2500 } else { 900 }));
+            }
+        });
+    }
     let mon = engine.clone();
     let stop = exit.clone();
     std::thread::spawn(move || {

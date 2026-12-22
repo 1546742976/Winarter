@@ -261,6 +261,8 @@ pub fn pick() -> Result<Value> {
 pub fn desktop(req: Value, resource: PathBuf) -> Result<Value> {
     match req["op"].as_str().unwrap_or("") {
         "pick" => pick(),
+        #[cfg(windows)]
+        "gameClient" => crate::games::client(&req),
         "exportFile" => export(),
         "mcpCheck" => crate::mcp::check(),
         "options" => Ok(

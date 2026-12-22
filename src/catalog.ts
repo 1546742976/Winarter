@@ -3,6 +3,7 @@ import {
   appRule,
   base,
   hostMatch,
+  flowApp,
   type AppInfo,
   type Rule,
   type Connection,
@@ -289,8 +290,9 @@ export function applicationRows(
   }
   const groups = new Map<string, Connection[]>();
   for (const c of state.connections) {
-    if (!c.app) continue;
-    const k = names.get(c.app.toLowerCase()) || c.app.toLowerCase();
+    const owner = flowApp(c);
+    if (!owner) continue;
+    const k = names.get(owner.toLowerCase()) || owner.toLowerCase();
     const list = groups.get(k) || [];
     list.push(c);
     groups.set(k, list);
@@ -340,7 +342,7 @@ export function applicationRows(
     if (seen.has(p)) continue;
     known.add(p);
     known.add(base(p));
-    add(list[0].app, base(list[0].app));
+    add(flowApp(list[0]), list[0].gameName || base(flowApp(list[0])));
   }
   for (const r of rules)
     if (!known.has(r.app.toLowerCase())) add(r.app, base(r.app), undefined, r);

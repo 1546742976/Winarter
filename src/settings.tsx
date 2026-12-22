@@ -2,7 +2,15 @@ import { useState, useEffect, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ExternalLink, RefreshCw } from "lucide-react";
 import { useApp } from "./store";
 import { Trend } from "./dashboard";
-import { appRule, base, connectionDirection, size, type Action } from "./types";
+import {
+  appRule,
+  base,
+  connectionDirection,
+  flowApp,
+  size,
+  type Action,
+} from "./types";
+import { connectionText, portText } from "./gameFlows";
 import { useTrafficFilter } from "./traffic";
 import { siteIndex } from "./catalog";
 import { siteName, siteQuery, siteMatches } from "./sites";
@@ -546,19 +554,19 @@ export function Options({ guard }: { guard: boolean }) {
   );
 }
 export function Monitor() {
-  const { state, query } = useApp();
+  const { state, query, navigate } = useApp();
+  const [gamesOnly, setGamesOnly] = useState(false);
   const sites = siteIndex(state.policy.rules);
   const q = siteQuery(query);
   const list = state.connections.filter(
     (c) =>
-      siteMatches(c.host, q) ||
-      (c.app + " " + c.chain?.join(" "))
-        .toLowerCase()
-        .includes(query.toLowerCase()),
+      (!gamesOnly || c.gameApp) &&
+      (siteMatches(c.host, q) ||
+        connectionText(c).includes(query.trim().toLowerCase())),
   );
   const traffic = useTrafficFilter(
     list.map((c) => ({
-      r: appRule(state.policy.rules, c.app),
+      r: appRule(state.policy.rules, flowApp(c)),
       website: sites.match(c.host, c.app),
       list: [c],
     })),
@@ -570,6 +578,19 @@ export function Monitor() {
       <div className="heading">
         <h1>网络监控</h1>
         <small>{state.connectionCount} 条活跃连接</small>
+        {(gamesOnly || state.accelerators?.some((p) => p.running)) && (
+          <>
+            <button
+              aria-pressed={gamesOnly}
+              onClick={() => setGamesOnly((v) => !v)}
+            >
+              仅加速流量
+            </button>
+            <button className="link" onClick={() => navigate("游戏加速")}>
+              游戏端口 ›
+            </button>
+          </>
+        )}
         <span className="push flex">
           <ArrowDown size={16} />
           {size(state.speed[0])}/s <ArrowUp size={16} />
@@ -591,9 +612,23 @@ export function Monitor() {
         </div>
         {traffic.filtered.map(({ list: [c] }) => (
           <div key={c.id}>
-            <span title={c.app}>{base(c.app) || "未知应用"}</span>
+            <span
+              title={
+                c.gameApp
+                  ? c.gameApp + " · 由 " + (c.relayApp || c.app) + " 转接"
+                  : c.app
+              }
+            >
+              {c.gameName || base(c.app) || "未知应用"}
+              {c.gameApp && (
+                <small className="relayDetail">{c.accelerator}</small>
+              )}
+            </span>
             <span title={c.host ? siteName(c.host) + " · " + c.host : ""}>
               {c.host || "域名未知"}
+              {portText(c) && (
+                <small className="relayDetail">{portText(c)}</small>
+              )}
             </span>
             <span title={c.chain?.join(" ← ")}>
               {connectionDirection(c) === "direct"
@@ -605,7 +640,13 @@ export function Monitor() {
             <span>{size(c.upload)}</span>
           </div>
         ))}
-        {!traffic.filtered.length && <div className="empty">暂无匹配连接</div>}
+        {!traffic.filtered.length && (
+          <div className="empty">
+            {gamesOnly
+              ? "Clash 暂未观测到匹配的加速流量。可在游戏加速中查看本机端口。"
+              : "暂无匹配连接"}
+          </div>
+        )}
       </section>
     </>
   );

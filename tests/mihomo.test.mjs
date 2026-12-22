@@ -410,6 +410,23 @@ test(
         state = await rpc("save", { rev: state.rev, policy });
         state = await rpc("link", { rev: state.rev });
         assert.ok(state.applied, state.fault);
+        if (
+          process.platform === "win32" &&
+          process.env.GITHUB_ACTIONS === "true"
+        ) {
+          const { gameRelayTest } = await import("./game-relay.mjs");
+          await gameRelayTest({
+            home,
+            port,
+            target,
+            rpc,
+            policy,
+            script,
+            call,
+            t,
+          });
+          state = await rpc("state");
+        }
         await check("github.com", "PROXY");
         await check("docs.github.com", "DIRECT");
         const ext = (kind, extra = {}) =>

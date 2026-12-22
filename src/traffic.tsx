@@ -8,6 +8,7 @@ import {
   size,
   route,
   connectionDirection,
+  flowApp,
 } from "./types";
 import { useApp } from "./store";
 
@@ -118,7 +119,7 @@ export function FlowSummary({
           onClick={() =>
             navigate(
               "网络监控",
-              list.find((c) => !/[\\/]/.test(c.app))?.app || app,
+              list.map(flowApp).find((name) => !/[\\/]/.test(name)) || app,
             )
           }
         >
@@ -135,7 +136,15 @@ export function FlowSummary({
         .slice(0, 3)
         .map((c) => (
           <div key={c.id} className="flowItem">
-            <span title={c.host}>{c.host || "域名未知"}</span>
+            <span title={c.host}>
+              {c.gameApp
+                ? c.network?.toUpperCase() +
+                  " " +
+                  c.destinationPort +
+                  " · " +
+                  c.accelerator
+                : c.host || "域名未知"}
+            </span>
             <small>{size(c.download + c.upload)}</small>
             <small title={c.chain?.join(" ← ")}>
               {connectionDirection(c) === "proxy" ? "代理 · " : ""}

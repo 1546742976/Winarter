@@ -2,11 +2,13 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import { rpc } from "./api";
+import { detectedApps } from "./gameFlows";
 import {
   blank,
   normalizeSite,
@@ -22,6 +24,7 @@ export const pages = [
   "网站管理",
   "规则管理",
   "网络监控",
+  "游戏加速",
   "安全保护",
   "设置",
 ] as const;
@@ -34,8 +37,12 @@ export type Prompt = {
 };
 function useController() {
   const [state, setState] = useState(blank),
-    [apps, setApps] = useState<AppInfo[]>([]),
+    [scanned, setApps] = useState<AppInfo[]>([]),
     [samples, setSamples] = useState<number[][]>([]);
+  const apps = useMemo(
+    () => detectedApps(scanned, state.accelerators, state.gameLibrary),
+    [scanned, state.accelerators, state.gameLibrary],
+  );
   const [page, setPage] = useState<Page>("网络概览"),
     [query, setQuery] = useState(""),
     [editor, setEditor] = useState<Rule | null>(null),
@@ -144,7 +151,12 @@ function useController() {
       }
     });
   }
-  function save(policy: Policy, fix = false, rev = state.rev) {
+  function save(
+    policy: Policy,
+    fix = false,
+    rev = state.rev,
+    after?: (saved: State) => Promise<void>,
+  ) {
     return run(async () => {
       const preview = await rpc<Preview>("preview", { policy, rev, fix });
       const commit = async (next: Policy) => {
@@ -160,6 +172,7 @@ function useController() {
                 ? "规则已保存，请检查内核状态"
                 : "已保存到本地 · 在设置中接入 Clash 后生效",
         );
+        if (after) await after(s);
       };
       if (preview.conflicts.length) {
         const { index, by } = preview.conflicts[0],
@@ -178,13 +191,20 @@ function useController() {
           ),
           buttons: [
             { text: "忽略并保存", go: () => run(() => commit(preview.policy)) },
-            { text: "一键修复", go: () => save(preview.policy, true, rev) },
+            {
+              text: "一键修复",
+              go: () => save(preview.policy, true, rev, after),
+            },
           ],
         });
       } else await commit(preview.policy);
     });
   }
-  function upsert(input: Rule, fromEditor = false) {
+  function upsert(
+    input: Rule,
+    fromEditor = false,
+    after?: (saved: State) => Promise<void>,
+  ) {
     try {
       const r = {
         ...input,
@@ -200,6 +220,7 @@ function useController() {
         { ...state.policy, rules },
         false,
         fromEditor ? editRev.current : state.rev,
+        after,
       );
     } catch (e) {
       say(e);

@@ -1,6 +1,6 @@
 {
   "productName": "Winarter",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "identifier": "io.winarter.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -27,18 +27,25 @@
   },
   "bundle": {
     "active": true,
-    "resources": ["extensions/"],
+    "resources": [
+      "extensions/"
+    ],
     "category": "Utility",
     "shortDescription": "Visual process and website routing for Clash Verge Rev",
     "publisher": "Winarter",
     "windows": {
       "nsis": {
         "installerHooks": "installer.nsh",
-        "languages": ["SimpChinese", "English"],
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
         "displayLanguageSelector": true
       }
     },
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "icon": [
       "icons/icon.ico",
       "icons/icon.icns",

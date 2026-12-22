@@ -11,6 +11,7 @@ import {
 import { useApp, type Page } from "./store";
 import {
   base,
+  flowApp,
   eq,
   fresh,
   label,
@@ -134,10 +135,10 @@ export function Dashboard() {
   ];
   const groups = new Map<string, Connection[]>();
   for (const c of state.connections)
-    if (c.app) {
-      const arr = groups.get(c.app) || [];
+    if (flowApp(c)) {
+      const arr = groups.get(flowApp(c)) || [];
       arr.push(c);
-      groups.set(c.app, arr);
+      groups.set(flowApp(c), arr);
     }
   const recent = [...groups.entries()].slice(0, 4);
   return (

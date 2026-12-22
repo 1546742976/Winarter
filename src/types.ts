@@ -8,6 +8,9 @@ export type Rule = {
   backup: string;
   exact: boolean;
   disabled: boolean;
+  gamePorts?: boolean;
+  gameMode?: "direct" | "accelerate";
+  accelerator?: string;
 };
 export type Policy = {
   rules: Rule[];
@@ -37,6 +40,37 @@ export type Connection = {
   download: number;
   upload: number;
   rule: string;
+  network?: "tcp" | "udp";
+  sourcePort?: number;
+  destinationPort?: number;
+  gameApp?: string;
+  gameName?: string;
+  relayApp?: string;
+  accelerator?: string;
+};
+export type GameSession = {
+  name: string;
+  app: string;
+  links: {
+    network: "tcp" | "udp";
+    gamePort: number;
+    acceleratorPort: number;
+  }[];
+  ports: { network: "tcp" | "udp"; port: number; active: boolean }[];
+};
+export type Accelerator = {
+  name: string;
+  app: string;
+  launcher?: string;
+  running: boolean;
+  ambiguous: boolean;
+  games: GameSession[];
+};
+export type LibraryGame = {
+  name: string;
+  app: string;
+  source: string;
+  running: boolean;
 };
 export type Conflict = { index: number; by: number; same: boolean };
 export type State = {
@@ -64,6 +98,10 @@ export type State = {
   tabs: string[];
   browsers: number;
   conflicts: Conflict[];
+  accelerators?: Accelerator[];
+  gameLibrary?: LibraryGame[];
+  gameRoutes?: string[];
+  gameError?: string;
 };
 export const blank: State = {
   policy: {
@@ -101,6 +139,7 @@ export const blank: State = {
 };
 export const base = (s: string) => s.split(/[/\\]/).pop() || "";
 export const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+export const flowApp = (c: Connection) => c.gameApp || c.app;
 export const appMatch = (rule: string, value: string) =>
   !rule || eq(rule, value) || eq(rule, base(value));
 export const hostMatch = (r: Rule, h: string) =>

@@ -46,12 +46,12 @@ function Test-GitHubConnection([string]$ProbePath, [bool]$Expected) {
     if (!$Expected -and $proc.ExitCode -notin 7,28) { throw "Expected a blocked connection, got $($proc.ExitCode)" }
 }
 # Start from the last released installer, with its Guard running.
-$legacy = Join-Path $env:RUNNER_TEMP 'winarter-0.1.2-setup.exe'
-$legacyDigest = '6D27F05852DB6EAE87F105FD67C568ADCE3C428DFE0B0BB9B82BB6468321E757'
-Invoke-WebRequest -Uri 'https://github.com/1546742976/Winarter/releases/download/v0.1.2/Winarter-0.1.2-windows-x64.exe' -OutFile $legacy -MaximumRetryCount 3
-if ((Get-FileHash -LiteralPath $legacy).Hash -ne 'E7EDF4AE5AA624669EE7CC93968E13673BBB7D82D2EEA5782A2CBB2B01100956') { throw 'Unexpected legacy installer' }
+$legacy = Join-Path $env:RUNNER_TEMP 'winarter-0.1.3-setup.exe'
+Invoke-WebRequest -Uri 'https://github.com/1546742976/Winarter/releases/download/v0.1.3/Winarter-0.1.3-windows-x64.exe' -OutFile $legacy -MaximumRetryCount 3
+if ((Get-FileHash -LiteralPath $legacy).Hash -ne '3586022F8865D1E1F2CC6F4214B6A748CE4D83EA1882A971CB5220460DC11BE9') { throw 'Unexpected legacy installer' }
 Invoke-TestInstaller $legacy @('/S', "/D=$folder")
-if ((Get-FileHash -LiteralPath $source).Hash -ne $legacyDigest) { throw 'Unexpected legacy application' }
+if ((Get-Item -LiteralPath $source).VersionInfo.ProductVersion -ne '0.1.3') { throw 'Unexpected legacy application' }
+$legacyDigest = (Get-FileHash -LiteralPath $source).Hash
 $guardImage = Join-Path $env:ProgramFiles 'WinarterGuard\WinarterGuard.exe'
 Copy-Item -LiteralPath $reference -Destination $probe
 Test-GitHubConnection $probe $true
@@ -67,7 +67,7 @@ try {
         $before.StartName -ne $after.StartName -or $before.StartMode -ne $after.StartMode) { throw 'Guard upgrade did not preserve the service' }
     Invoke-TestInstaller $source @('--sync-guard')
     if ((Get-CimInstance Win32_Service -Filter "Name='WinarterGuard'").ProcessId -ne $after.ProcessId) { throw 'Identical guard was restarted' }
-    Write-Host 'NSIS upgraded the running 0.1.2 Guard, verified hash, owner, startup and no-op reinstall.'
+    Write-Host 'NSIS upgraded the running 0.1.3 Guard, verified hash, owner, startup and no-op reinstall.'
     node scripts/native-check.mjs $source
     if ($LASTEXITCODE -ne 0) { throw 'Installed browser host did not start' }
     foreach ($engine in 'chromium','firefox','safari') {

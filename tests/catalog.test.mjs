@@ -4,7 +4,7 @@ import { buildSync } from "esbuild";
 const bundle = buildSync({
   stdin: {
     contents:
-      'export * from "./src/catalog"; export * from "./src/sites"; export * from "./src/types";',
+      'export * from "./src/catalog"; export * from "./src/sites"; export * from "./src/types"; export * from "./src/gameFlows";',
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -22,6 +22,16 @@ const {
   parentRule,
   ruleDirection,
   missingPaths,
+  gameTraffic,
+  choices,
+  clientPath,
+  gamePlan,
+  gameChoice,
+  gameLibrary,
+  detectedApps,
+  connectionText,
+  gameText,
+  portText,
   fresh,
   blank,
 } = await import(
@@ -196,4 +206,192 @@ test("grouping is reversible, path-scoped and skips unrelated runtime processes 
   assert.deepEqual(order("name"), ["Photo", "Widget", "Writer"]);
   assert.equal(applicationRows(state, apps, 2, "").length, 3);
   assert.equal(applicationRows(state, apps, 3, "").length, 2);
+});
+
+test("relay traffic belongs to the game once, while websites keep the real owner", () => {
+  const game = {
+    app: "C:\\Games\\r5apex_dx12.exe",
+    name: "Apex 英雄",
+    links: [{ gamePort: 40123, acceleratorPort: 50234, network: "tcp" }],
+    ports: [{ port: 3500, network: "udp", active: true }],
+  };
+  const d = {
+    app: "C:\\Booster\\GuGuai.exe",
+    name: "古怪加速器",
+    running: true,
+    games: [game],
+  };
+  const paths = [
+    {
+      name: "Apex",
+      path: game.app,
+      running: false,
+      online: false,
+      installed: true,
+    },
+  ];
+  const apps = detectedApps(paths, [d]);
+  assert.equal(paths.length, 1);
+  assert.equal(paths[0].online, false);
+  assert.equal(apps.length, 2);
+  const relay = {
+    ...flow("1", "node.test", d.app, ["Proxy"]),
+    gameApp: game.app,
+    gameName: game.name,
+    accelerator: d.name,
+    network: "udp",
+    sourcePort: 45678,
+    destinationPort: 3500,
+  };
+  const flows = [
+    relay,
+    flow("2", "updater.test", d.app),
+    flow("3", "test.site", game.app),
+  ];
+  const scoped = fresh("node.test", d.app);
+  const state = db([fresh("", game.app), scoped], { connections: flows });
+  const app = applicationRows(state, apps, 0, "");
+  assert.deepEqual(
+    app.find((r) => r.app === game.app).list.map((c) => c.id),
+    ["1", "3"],
+  );
+  assert.deepEqual(
+    app.find((r) => r.app === d.app).list.map((c) => c.id),
+    ["2"],
+  );
+  assert.equal(
+    app.reduce((n, r) => n + r.list.length, 0),
+    3,
+  );
+  assert.equal(websiteRows(state, 0, "")[0].list[0].app, d.app);
+  assert.deepEqual(gameTraffic(flows, d, game), [relay]);
+  assert.deepEqual(
+    gameTraffic(flows, { ...d, app: "D:\\Other\\GuGuai.exe" }, game),
+    [],
+  );
+  assert.equal(portText(relay), "UDP 45678 → 3500");
+  for (const q of ["apex", "古怪", "3500", "45678", "guguai"])
+    assert.ok(connectionText(relay).includes(q));
+  for (const q of ["40123", "50234", "3500", "udp"])
+    assert.ok(gameText(d, game).includes(q));
+  assert.equal(applicationRows(state, [], 0, "")[0].app, game.app);
+  assert.equal(
+    applicationRows(state, [], 0, "").reduce((n, r) => n + r.list.length, 0),
+    3,
+  );
+  assert.equal(portText(flow("a", "test.site", "app.exe")), "");
+});
+
+test("auto select an observed relay first, group engines, keep explicit pins and never guess between clients", () => {
+  const game = {
+    app: "C:\\Games\\cs2.exe",
+    name: "Counter-Strike 2",
+    running: true,
+    source: "Steam",
+  };
+  const uu = {
+    app: "C:\\UU\\uu.exe",
+    name: "网易 UU",
+    running: false,
+    games: [],
+  };
+  const qi = {
+    app: "C:\\Qi\\Qiyou.exe",
+    name: "奇游加速器",
+    running: false,
+    games: [],
+  };
+  const engine = {
+    ...uu,
+    app: "C:\\UU\\UUEngine.exe",
+    launcher: uu.app,
+    running: true,
+    games: [game],
+  };
+  const alias = choices([uu, qi, engine]);
+  assert.equal(alias.length, 2);
+  assert.equal(clientPath(alias[0]), uu.app);
+  assert.equal(gameChoice(game, alias).selected.name, uu.name);
+  assert.equal(gameChoice(game, [uu, qi]).selected, undefined);
+  assert.equal(gameChoice(game, [uu]).selected, uu);
+  assert.equal(
+    gameChoice(game, [{ ...uu, running: true }, qi]).selected.name,
+    uu.name,
+  );
+  assert.equal(
+    gameChoice(game, [{ ...qi, running: true }, engine]).selected.name,
+    uu.name,
+  );
+  assert.equal(
+    gameChoice(game, [{ ...qi, running: true, games: [game] }, engine])
+      .selected,
+    undefined,
+  );
+  assert.equal(gameChoice(game, alias, qi.app).selected, qi);
+  assert.equal(
+    gameChoice(game, alias, "C:\\Old\\Gone.exe").selected,
+    undefined,
+  );
+  assert.equal(gameChoice(game, []).selected, undefined);
+  const unknown = {
+    ...qi,
+    name: "新品游戏加速器",
+    app: "E:\\New\\Engine.exe",
+    running: true,
+    games: [game],
+  };
+  const hop = {
+    ...flow("hop", "", game.app),
+    relayApp: unknown.app,
+    gameApp: game.app,
+    accelerator: unknown.name,
+  };
+  assert.deepEqual(gameTraffic([hop], unknown, game), [hop]);
+  assert.deepEqual(gameTraffic([hop], engine, game), []);
+  assert.equal(uu.games.length, 0);
+});
+
+test("game settings change only the chosen installation and retain choices after processes exit", () => {
+  const game = {
+    app: "C:\\Steam\\cs2.exe",
+    name: "Counter-Strike 2",
+    source: "Steam",
+    running: false,
+  };
+  const pin = "D:\\App\\UU.exe";
+  const old = {
+    ...fresh("", game.app),
+    action: "named",
+    target: "Group",
+    backup: "Backup",
+    disabled: true,
+  };
+  const other = { ...fresh("", "E:\\cs2.exe"), action: "proxy" };
+  const scoped = fresh("site.test", game.app);
+  const updated = gamePlan(game, [old, other, scoped], "accelerate", pin);
+  assert.equal(updated.id, old.id);
+  assert.equal(updated.gameMode, "accelerate");
+  assert.equal(updated.accelerator, pin);
+  assert.equal(updated.gamePorts, true);
+  assert.equal(updated.action, "direct");
+  assert.equal(updated.disabled, false);
+  assert.equal(updated.target, "");
+  assert.equal(updated.backup, "");
+  assert.equal(old.action, "named");
+  assert.equal(other.action, "proxy");
+  const direct = gamePlan(game, [updated], "direct", pin);
+  assert.equal(direct.id, updated.id);
+  assert.equal(direct.gamePorts, false);
+  assert.equal(direct.accelerator, pin);
+  assert.equal(gameLibrary(db([direct])).length, 1);
+  const state = db([direct], {
+    gameLibrary: [game],
+    accelerators: [{ games: [{ app: "cs2.exe", name: game.name }] }],
+  });
+  const rows = gameLibrary(state);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].app, game.app);
+  assert.equal(rows[0].source, "Steam");
+  assert.ok(rows[0].running);
+  assert.ok(!game.running);
 });
