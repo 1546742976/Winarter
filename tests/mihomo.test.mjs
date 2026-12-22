@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createServer, request } from "node:http";
+import { createConnection, createServer as createStreamServer } from "node:net";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { runInNewContext } from "node:vm";
@@ -42,6 +43,18 @@ async function free() {
   s.close();
   return port;
 }
+function listening(port) {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host, port });
+    const done = (ok) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(350, () => done(false));
+    socket.once("error", () => done(false));
+    socket.once("connect", () => done(true));
+  });
+}
 const run = (p, ...args) =>
   execFileSync(cli, args, {
     input: JSON.stringify(p),
@@ -70,10 +83,14 @@ const policy = {
 test(
   "Mihomo integration • local HTTP relay, no subscription or internet",
   {
-    skip: !existsSync(core) ? "Set MIHOMO to a core executable" : false,
+    skip:
+      !process.env.MIHOMO && !existsSync(core)
+        ? "Set MIHOMO to a core executable"
+        : false,
     timeout: 95000,
   },
   async (t) => {
+    assert.ok(existsSync(core), "MIHOMO must name an existing executable");
     assert.ok(existsSync(cli), "Build winarter-rules first");
     const home = mkdtempSync(join(tmpdir(), "winarter-test-"));
     const direct = createServer((req, res) => {
@@ -197,6 +214,7 @@ test(
         headers: {
           Authorization: "Bearer " + secret,
           "Content-Type": "application/json",
+          Connection: "close",
         },
         method: body ? "PUT" : "GET",
         body: body ? JSON.stringify(body) : undefined,
@@ -209,13 +227,15 @@ test(
         out.on("data", (s) => (log += s));
       for (let i = 0; i < 100 && child.exitCode === null; i++) {
         await wait(65);
-        if (
-          await call("/version").then(
-            (r) => r.ok,
-            () => false,
-          )
-        )
-          return;
+        // The controller starts before the mixed proxy listener on cold starts.
+        const ready = await call("/version").then(
+          async (r) => {
+            await r.text();
+            return r.ok;
+          },
+          () => false,
+        );
+        if (ready && (await listening(port))) return;
       }
       throw Error(log.slice(-1500));
     };
@@ -452,12 +472,87 @@ test(
           ),
         );
         await stop();
+        writeFileSync(runtime, JSON.stringify(vanished));
+        await start(vanished);
+        state = await rpc("refresh");
+        assert.equal(state.applied, true, state.fault);
+        assert.ok(state.warnings.some((w) => w.includes("REJECT")));
+        await assert.rejects(
+          check("github.com", "PROXY"),
+          /socket hang up|ECONNRESET|timeout|REJECT/,
+        );
+        await check("docs.github.com", "DIRECT");
+        await stop();
+        t.diagnostic(
+          "Subscription removed the last node: core rejected only affected routes",
+        );
         writeFileSync(runtime, JSON.stringify(updated));
         await start(updated);
         await check("docs.github.com", "DIRECT");
         await check("api.github.com", "PROXY");
         state = await rpc("refresh");
         assert.ok(state.applied, state.fault);
+        // The first reload is refused, the second must restore the previous
+        // policy. Forward that rollback to the real core for a routing check.
+        let puts = 0;
+        const rejectOne = createServer(async (req, res) => {
+          if (req.headers.authorization !== "Bearer " + secret) {
+            res.writeHead(401);
+            res.end();
+            return;
+          }
+          let body;
+          if (req.method === "PUT") {
+            let data = "";
+            for await (const s of req) data += s;
+            const cfg = JSON.parse(JSON.parse(data).payload);
+            if (++puts === 1) {
+              res.writeHead(422);
+              res.end();
+              return;
+            }
+            cfg["external-controller"] = base["external-controller"];
+            cfg["external-controller-pipe"] = base["external-controller-pipe"];
+            body = { payload: JSON.stringify(cfg) };
+          }
+          const upstream = await call(req.url, body);
+          res.writeHead(upstream.status, { Connection: "close" });
+          res.end(await upstream.text());
+        });
+        const shim = await listen(rejectOne);
+        try {
+          writeFileSync(
+            runtime,
+            JSON.stringify({
+              ...updated,
+              "external-controller": host + ":" + shim,
+              "external-controller-pipe": undefined,
+            }),
+          );
+          await assert.rejects(
+            rpc("save", {
+              policy: { ...policy, appsFirst: true },
+              ignore: true,
+              rev: state.rev,
+            }),
+            /已恢复旧配置/,
+          );
+          assert.equal(puts, 2);
+          assert.equal(readFileSync(script, "utf8"), injected);
+          assert.equal((await rpc("state")).rev, state.rev);
+          assert.equal(
+            JSON.parse(readFileSync(join(dataDir, "pending.json"), "utf8")),
+            null,
+          );
+          await check("github.com", "PROXY");
+          t.diagnostic(
+            "Worker rolled script, state and live core back after rejected hot reload",
+          );
+        } finally {
+          writeFileSync(runtime, JSON.stringify(updated));
+          rejectOne.close();
+        }
+        state = await rpc("refresh");
         writeFileSync(script, injected + "\n// external edit");
         await assert.rejects(
           rpc("save", { policy, rev: state.rev }),
@@ -636,6 +731,40 @@ test(
         await stop();
         state = await rpc("refresh");
         assert.equal(state.online, false);
+        // Accept and read requests but never reply, as a frozen core would do.
+        // A timeout must leave the worker available for protection and recovery.
+        const sockets = new Set();
+        let received = false;
+        const frozen = createStreamServer((socket) => {
+          sockets.add(socket);
+          socket.on("data", () => {
+            received = true;
+          });
+          socket.on("error", () => {});
+        });
+        const pipe = base["external-controller-pipe"];
+        if (pipe) {
+          frozen.listen(pipe);
+          await once(frozen, "listening");
+        } else {
+          frozen.listen(api, host);
+          await once(frozen, "listening");
+        }
+        try {
+          const result = await rpc("refresh");
+          assert.ok(received, "expected controller request");
+          assert.equal(result.online, false);
+          assert.ok(result.fault);
+          assert.equal(readFileSync(script, "utf8"), managed);
+          t.diagnostic(
+            "Stalled " +
+              (pipe ? "pipe" : "HTTP") +
+              " controller timed out without changing rules",
+          );
+        } finally {
+          frozen.close();
+          for (const socket of sockets) socket.destroy();
+        }
         assert.equal((await ext("sync")).protect, true);
         state = await rpc("save", {
           rev: state.rev,

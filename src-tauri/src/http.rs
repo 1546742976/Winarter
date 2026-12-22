@@ -127,7 +127,7 @@ impl Controller {
             secret: secret.into(),
         })
     }
-    fn open(&self) -> Result<Box<dyn Channel>> {
+    fn open(&self, limit: Duration) -> Result<Box<dyn Channel>> {
         #[cfg(windows)]
         if self.endpoint.starts_with(r"\\.\pipe\") {
             use std::os::windows::fs::OpenOptionsExt;
@@ -141,20 +141,56 @@ impl Controller {
         #[cfg(unix)]
         if self.endpoint.starts_with('/') {
             let c = std::os::unix::net::UnixStream::connect(&self.endpoint)?;
-            c.set_read_timeout(Some(Duration::from_secs(12)))?;
+            c.set_read_timeout(Some(limit))?;
+            c.set_write_timeout(Some(limit))?;
             return Ok(Box::new(c));
         }
-        Ok(Box::new(tcp(self.endpoint.parse()?)?))
+        let c = tcp(self.endpoint.parse()?)?;
+        c.set_read_timeout(Some(limit))?;
+        c.set_write_timeout(Some(limit))?;
+        Ok(Box::new(c))
     }
     pub fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
-        request(
-            self.open()
-                .context("无法连接 Clash Verge Rev，请先启动客户端并启用规则模式")?,
-            &self.secret,
-            method,
-            path,
-            body,
-        )
+        // A hung controller must not stop the monitor from reporting an outage.
+        let limit = Duration::from_secs(if method == "PUT" { 15 } else { 3 });
+        let stream = self
+            .open(limit)
+            .context("无法连接 Clash Verge Rev，请先启动客户端并启用规则模式")?;
+        #[cfg(windows)]
+        if self.endpoint.starts_with(r"\\.\pipe\") {
+            // Synchronous named pipes have no socket timeouts. Run only this
+            // request on a dedicated thread so cancellation cannot affect other I/O.
+            use std::{os::windows::io::AsRawHandle, sync::mpsc, thread};
+            use windows_sys::Win32::System::IO::CancelSynchronousIo;
+            let (method, path, body) = (method.to_owned(), path.to_owned(), body.cloned());
+            let secret = self.secret.clone();
+            let (notify, done) = mpsc::channel();
+            let worker = thread::Builder::new().spawn(move || {
+                let result = request(stream, &secret, &method, &path, body.as_ref());
+                let _ = notify.send(());
+                result
+            })?;
+            let timed_out = done.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout);
+            if timed_out {
+                while !worker.is_finished() {
+                    // SAFETY: the join handle owns this OS thread until join.
+                    unsafe {
+                        CancelSynchronousIo(worker.as_raw_handle());
+                    }
+                    if done.recv_timeout(Duration::from_millis(20))
+                        != Err(mpsc::RecvTimeoutError::Timeout)
+                    {
+                        break;
+                    }
+                }
+            }
+            let result = worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("控制接口通信异常"))?;
+            ensure!(!timed_out || result.is_ok(), "Clash 控制接口超时");
+            return result;
+        }
+        request(stream, &self.secret, method, path, body)
     }
     pub fn get(&self, path: &str) -> Result<Value> {
         self.call("GET", path, None)

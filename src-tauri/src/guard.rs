@@ -53,6 +53,31 @@ mod win {
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
     }
+    fn protected_apps(p: &Policy) -> (Vec<String>, usize) {
+        let mut seen = std::collections::HashSet::new();
+        let mut apps = Vec::new();
+        let mut missing = 0;
+        for r in p
+            .rules
+            .iter()
+            .filter(|r| !r.disabled && r.domain.is_empty())
+        {
+            let value = r.app.to_lowercase();
+            if seen.contains(basename(&value)) || !seen.insert(value.clone()) {
+                continue;
+            }
+            if !matches!(r.action, Action::Proxy | Action::Named | Action::Block) {
+                continue;
+            }
+            if valid_path(&value) {
+                apps.push(value)
+            } else {
+                missing += 1
+            }
+        }
+        apps.sort();
+        (apps, missing)
+    }
 
     pub fn notify(p: &Policy, linked: bool, down: bool, exit: bool) -> String {
         #[cfg(debug_assertions)]
@@ -69,23 +94,11 @@ mod win {
             }
             .into();
         }
-        let mut apps = vec![];
-        let mut missing = 0;
-        if enabled {
-            for r in p.rules.iter().filter(|r| {
-                !r.disabled
-                    && r.domain.is_empty()
-                    && matches!(r.action, Action::Proxy | Action::Named | Action::Block)
-            }) {
-                if valid_path(&r.app) {
-                    apps.push(r.app.to_lowercase())
-                } else {
-                    missing += 1
-                }
-            }
-        }
-        apps.sort();
-        apps.dedup();
+        let (apps, missing) = if enabled {
+            protected_apps(p)
+        } else {
+            (vec![], 0)
+        };
         let result = (|| -> Result<String> {
             let status = status?;
             let (mine, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY)?;
@@ -128,8 +141,33 @@ mod win {
             && s.to_lowercase().ends_with(".exe")
             && !matches!(
                 basename(s).to_ascii_lowercase().as_str(),
-                "winarter.exe" | "verge-mihomo.exe" | "verge-mihomo-alpha.exe" | "clash-verge.exe"
+                "winarter.exe"
+                    | "winarterguard.exe"
+                    | "verge-mihomo.exe"
+                    | "verge-mihomo-alpha.exe"
+                    | "clash-verge.exe"
             )
+    }
+    #[cfg(test)]
+    #[test]
+    fn process_guard_respects_first_match_and_ignores_site_only_filters() {
+        let p: Policy = serde_json::from_value(serde_json::json!({"manual":true, "rules":[
+            {"id":"1","app":"browser.exe","domain":"","action":"direct"},
+            {"id":"2","app":r"C:\Demo\Browser.exe","domain":"","action":"proxy"},
+            {"id":"3","app":r"C:\Demo\Other.exe","domain":"example.org","action":"proxy"},
+            {"id":"4","app":r"C:\Demo\Only.exe","domain":"","action":"proxy"},
+            {"id":"5","app":"by-name.exe","domain":"","action":"proxy"}
+        ]}))
+        .unwrap();
+        assert_eq!(protected_apps(&p), (vec![r"c:\demo\only.exe".into()], 1));
+        for app in [
+            r"\\remote\bad.exe",
+            r"C:\..\bad.exe",
+            r"C:\Apps\winarter.exe",
+            "child.exe",
+        ] {
+            assert!(!valid_path(app));
+        }
     }
     fn checked(code: u32) -> Result<()> {
         ensure!(code == 0, "WFP {code:#x}");

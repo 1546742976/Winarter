@@ -1,2 +1,59 @@
 # Winarter
-A visual rule manager for Clash and similar proxy clients: auto-detect local apps for one-click proxy/direct rules, and add websites from your browser to generate proxy rules for their pages. Simplifies traffic splitting and rule maintenance.
+
+用图形界面给应用和网站设置代理、直连或例外规则。Winarter 负责管理规则，实际联网由 **Clash Verge Rev 和 Mihomo** 处理。无需在浏览器和桌面各维护一套规则。
+
+[下载安装包](https://github.com/1546742976/Winarter/releases/latest) · [使用与故障排查](docs/guide.md) · [开发与测试](docs/development.md) · [发布流程](docs/releasing.md)
+
+![Winarter 黑灰仪表盘，显示上传下载速度、规则与最近联网应用](docs/dashboard.png)
+
+*界面截图由正式前端和示例数据生成，展示方式见 [预览脚本](tests/preview.py)。*
+
+## 下载
+
+在 [GitHub Releases](https://github.com/1546742976/Winarter/releases) 中选择合适的文件。同一版的下载文件使用相同的版本号。
+
+| 设备 | 选择的文件 | 说明 |
+| --- | --- | --- |
+| Windows x64 | `windows-x64.exe` | 主平台，安装程序包含浏览器扩展，保护服务可单独安装 |
+| Debian / Ubuntu x64 | `linux-x64.deb` | Linux 预览 |
+| Fedora 等 x64 | `linux-x64.rpm` | Linux 预览 |
+| 其他 Linux x64 | `linux-x64.AppImage` | 下载后赋予执行权限，放到固定位置 |
+| Mac，含 Apple 芯片和 Intel | `macos-universal.dmg` | macOS 预览，打开后拖入「应用程序」 |
+
+每版附 `SHA256SUMS.txt`。Windows 安装包没有商业代码签名，Mac 使用本地签名，尚未经过 Apple 公证。系统可能拦截安装。请从本仓库下载并[核对文件](docs/guide.md#校验安装包)。
+
+## 三步开始
+
+1. 在 Clash Verge Rev 里启用订阅和**规则模式**，确认系统代理或 TUN 已接管目标流量。
+2. 打开 Winarter 的「设置」。核对默认代理并点击「备份并接入」。Winarter 只接管当前订阅的独立扩展脚本，并保留原脚本备份。如果尚未准备好接入，也可以先在本地编辑。
+3. 在「应用管理」里把 Chrome 设为直连，在「网站管理」里把 `github.com` 设为代理。打开新的网页连接，在「网络监控」查看实际出口。
+
+| 操作 | 结果 |
+| --- | --- |
+| 将 `github.com` 设为代理 | 该域名和所有子域名默认走代理，覆盖所有应用 |
+| 再把 `docs.github.com` 设为直连 | 这个子域名优先直连 |
+| 把规则限定给 Chrome | 其他应用不命中这一条 |
+| 对网站选择「跟随 Clash」 | 跳过后面的 Winarter 规则，交给原订阅决定 |
+| 对网站选择「取消设置」 | 删除这一条，后续网站或应用规则仍能命中 |
+
+已有连接默认保持。浏览器可能复用旧连接。如果必须马上切换，在右侧详情中点击「立即重连」。应用需要自行重试，下载或通话可能中断。
+
+![网站管理中的代理、直连和子域名例外](docs/sites.png)
+
+## 常用功能
+
+- **应用**可按已安装、正在运行、正在联网等来源识别。也可以手动选程序或输入进程名。
+- **网站**可粘贴网址、通过工具栏添加、勾选已授权标签页，或从最近联网记录批量添加。只按域名分流，同一网站内的路径共用一条规则。
+- **顺序**默认为网站优先、具体例外在前。可以改为应用优先，或拖拽排列。遇到覆盖时支持一键修复和忽略保存。「匹配测试」给出预测，「网络监控」显示内核观察到的连接。
+- **故障回退**支持指定节点或组、单条备用、默认代理和最终处理方式。根据内核上报的可用状态切换。默认全部不可用时阻断受影响的规则。
+- **其他客户端**可在「设置」导出 Mihomo YAML 片段。目标客户端须支持所用规则类型，并有对应的策略组或节点。
+
+## 先了解保护范围
+
+Windows 系统保护开关默认开启。**安装并授权独立保护服务、完成接入后才具备系统拦截能力**。它在内核失联时保护按完整路径指定的应用。网站保护依赖浏览器扩展，只尽量阻止相关域名的新请求。故障检测有延迟，已有连接、未识别的程序和绕开代理的流量可能继续联网。macOS 与 Linux 目前没有系统级保护服务。
+
+浏览器扩展需要单独启用。Chromium 系列使用本机加载版，Firefox 使用临时扩展，Safari 为原生扩展预览。不同浏览器的签名和权限限制见[浏览器接入](docs/guide.md#浏览器接入)。
+
+默认只在内存保留近期域名，退出界面即清空。可暂停、清空或主动启用本地保存。系统和代理侧的连接记录不能区分无痕访问。规则库和脚本备份会保存在本机。
+
+**准备换订阅或卸载时**，先到「设置」解除接入，确认原配置恢复。若装了 Windows 保护服务，到「安全保护」卸载它。关闭窗口会收起到托盘，想停止后台需选「完全退出」。

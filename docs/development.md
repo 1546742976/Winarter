@@ -1,0 +1,73 @@
+# 开发与验证
+
+Winarter 采用 Tauri 2、React、TypeScript 和 Rust。构建环境使用 Node.js 24、npm、Rust stable 与各平台的 [Tauri 依赖](https://v2.tauri.app/start/prerequisites/)。首次克隆要先构建前端，这一步会生成需要随包分发的浏览器资源。
+
+```sh
+npm ci
+npm run check
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+npm run tauri -- dev
+```
+
+## 代码结构
+
+| 位置 | 负责内容 |
+| --- | --- |
+| `src/` | 仪表盘、规则列表与详情、网络监控、保护和设置 |
+| `src-tauri/src/rules.rs` | 规范化、匹配、排序、冲突分析、回退及导出 |
+| `src-tauri/src/verge.rs` | 当前订阅检查、脚本拼接、备份、热加载和失败回滚 |
+| `src-tauri/src/engine.rs` | 规则版本、运行状态、连接快照、历史和扩展操作 |
+| `src-tauri/src/broker.rs` | 独立的用户后台、经过鉴权的本机接口、浏览器本机通信 |
+| `src-tauri/src/guard.rs` | Windows 独立服务和动态 WFP 过滤 |
+| `extension/`、`safari/` | 浏览器工具栏、域名过滤和 Safari 原生通信 |
+| `scripts/` | 扩展编译、安装、打包、校验和发布 |
+
+桌面和后台使用同一程序的不同启动参数。默认启动桌面，`--worker` 是普通用户后台，`--native` 处理本机消息。运行中的实例使用本机文件锁互斥。Windows 保护服务独立安装到受保护目录，按安装账户的 SID 读取目标应用路径和心跳。
+
+写入前检查规则修订号和订阅脚本的完整内容。在修改与提交之间用 `pending.json` 标记未完成的操作。检查 [Mihomo 控制接口](https://wiki.metacubex.one/api/) 返回的规则入口后再提交。接口不能证明所有应用都会经过该内核，因此界面分开显示预测和实际连接。切换订阅、发现脚本被外部改动或本地资料损坏时，应优先保留原文件。
+
+## 隔离测试
+
+使用临时目录的调试构建，不连接开发者的真实订阅。以下示例使用 Windows PowerShell，在仓库根目录运行。将 `MIHOMO` 指向本机可执行文件。测试只创建临时订阅和回环代理出口，不要求提供账号、订阅 URL 或 Clash 控制密钥。缺少内核时通用的 `npm test` 会显示该项跳过。
+
+```powershell
+npm run build
+cargo build --locked --manifest-path src-tauri/Cargo.toml --bins --example winarter-rules
+$env:MIHOMO = 'C:\Program Files\Clash Verge\verge-mihomo.exe'
+node --test tests/mihomo.test.mjs
+$env:TEST_HTTP = '1'
+node --test tests/mihomo.test.mjs
+Remove-Item Env:TEST_HTTP
+```
+
+覆盖命名管道和带密钥的本机 HTTP、进程名与路径、主域和例外、跟随原规则、已有连接、选择性断开、脚本重新生成、节点移除、测速失败与恢复、拒绝更新后的回滚、卸载恢复、离线解除和隐私开关。测试还会让临时控制接口接收请求却不返回数据，验证后台超时后能继续提供保护状态并保留原规则。
+
+```powershell
+python -m pip install playwright==1.62.0
+python -m playwright install chromium
+$env:WINARTER_BROWSER_TEST = '1'
+node --test tests/mihomo.test.mjs
+python tests/desktop_smoke.py
+$env:TAURI_CONFIG = Get-Content -Raw tests/webview.json
+cargo build --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml --bin winarter
+python tests/webview_smoke.py
+Remove-Item Env:TAURI_CONFIG
+```
+
+- `browser_smoke.py` 在独立 Chromium 配置中加载扩展。普通本地测试使用临时通信适配器访问真实 Rust 本机消息程序。GitHub 临时 Windows 机器使用实际注册的通信主机。两者都仅在临时扩展副本中预授予标签权限以便自动操作弹窗。发布版本仍需手动授权。
+- `desktop_smoke.py` 检查七个页面、不同窗口大小、保存、批量添加、匹配预测和冲突修复。页面调用独立 Rust 后台，安装列表为测试数据。
+- `webview_smoke.py` 检查隐藏的 Windows WebView2 桌面窗口、Tauri 通信和落盘。需要按上面命令把页面嵌入调试程序。
+- `preview.py` 使用独立样例生成文档截图。正式程序不会载入样例。
+- `windows_package.ps1` 限定在一次性 GitHub 托管 Windows 机器上。安装与移除保护服务，用临时测试程序和对照程序核对真实外连结果。不要在日常电脑上运行。
+- Mac 构建机用 Xcode 打包 Safari 扩展，用 Swift 客户端向实际 Rust 后台发送测试消息。浏览器权限、不同发行版桌面环境和 Apple 公证需要单独验收。
+
+## 本机构建
+
+| 平台 | 命令 |
+| --- | --- |
+| Windows | `npm run tauri -- build --bundles nsis` |
+| Linux | `npm run tauri -- build --bundles deb,rpm,appimage` |
+| macOS | 先安装两个 Rust 目标，再执行 `npm run tauri -- build --target universal-apple-darwin --bundles app` 和 `bash scripts/bundle-mac.sh` |
+
+Mac 目标为 `aarch64-apple-darwin` 和 `x86_64-apple-darwin`，需要完整 Xcode。Linux 依赖和发布命令以 [GitHub Actions](../.github/workflows/release.yml) 为准。规则检查工具位于 Rust 的 examples 目录，仅用于开发，用户安装包不包括它。
