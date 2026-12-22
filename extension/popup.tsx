@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { web, safari } from "./api";
 import { normalizeSite, fresh, label, base, type Rule } from "../src/types";
+import { siteName } from "../src/sites";
 type Info = {
   site: string;
   applied: boolean;
@@ -91,6 +92,9 @@ function Popup() {
         <button onClick={() => send("open")}>桌面端 ↗</button>
       </header>
       <h2>{info?.site || "当前网站"}</h2>
+      {info?.site && siteName(info.site) !== info.site && (
+        <p>所属网站　{siteName(info.site)}</p>
+      )}
       {safari && !info && (
         <div>
           <p>在 Mac 桌面端「设置 → Safari 配对」获取配对码。</p>

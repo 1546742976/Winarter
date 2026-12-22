@@ -262,8 +262,9 @@ pub fn desktop(req: Value, resource: PathBuf) -> Result<Value> {
     match req["op"].as_str().unwrap_or("") {
         "pick" => pick(),
         "exportFile" => export(),
+        "mcpCheck" => crate::mcp::check(),
         "options" => Ok(
-            json!({"autostart":autostart(None)?,"verge":storage::verge()?.join("profiles.yaml").is_file(),"platform":std::env::consts::OS, "guardVersion":crate::guard::version()}),
+            json!({"autostart":autostart(None)?,"verge":storage::verge()?.join("profiles.yaml").is_file(),"platform":std::env::consts::OS, "guardVersion":crate::guard::version(),"mcpCommand":launcher_path()?.to_string_lossy()}),
         ),
         "autostart" => Ok(json!(autostart(req["on"].as_bool())?)),
         #[cfg(windows)]

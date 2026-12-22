@@ -58,6 +58,13 @@ async function test() {
   await tab("网站管理");
   await addSite("https://example.org/private-path?x=1", false);
   await addSite("docs.example.org", true);
+  await until(() => query(".groupLine"));
+  apply("直连");
+  await until(() => query(".list .name")?.title === "docs.example.org");
+  apply("代理");
+  await until(() => query(".list .name")?.title === "example.org");
+  apply("未设置");
+  await until(() => !query(".list .item"));
   await tab("规则管理");
   const rows = await until(
     () =>
@@ -86,6 +93,10 @@ async function test() {
       query(".ruleItem").textContent.includes("docs.example.org"),
   );
   await tab("设置");
+  await click("检测 MCP 连接");
+  await until(() =>
+    query(".mcpStatus")?.textContent.includes("4 个工具 · 已连接后台"),
+  );
   await click("暂停记录");
   await until(() => button("继续记录"));
 }

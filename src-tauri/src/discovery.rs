@@ -3,13 +3,51 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct App {
     pub name: String,
     pub path: String,
     pub running: bool,
     pub online: bool,
     pub installed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory_created_ms: Option<u64>,
+}
+
+// Use the date explicitly recorded by the installer. File timestamps also
+// change when an app updates or is moved and cannot fill in a missing date.
+#[cfg(any(windows, test))]
+fn install_date(value: &str) -> Option<String> {
+    let s = value.trim();
+    if !s.is_ascii() {
+        return None;
+    }
+    let digits = match s.len() {
+        8 => s.to_owned(),
+        10 if matches!(s.as_bytes()[4], b'-' | b'/') && s.as_bytes()[4] == s.as_bytes()[7] => {
+            format!("{}{}{}", &s[..4], &s[5..7], &s[8..])
+        }
+        _ => return None,
+    };
+    if !digits.bytes().all(|x| x.is_ascii_digit()) {
+        return None;
+    }
+    let y: u32 = digits[..4].parse().ok()?;
+    let m: u32 = digits[4..6].parse().ok()?;
+    let d: u32 = digits[6..].parse().ok()?;
+    let last = match m {
+        2 if y.is_multiple_of(400) || (y.is_multiple_of(4) && !y.is_multiple_of(100)) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    (y >= 1970 && d > 0 && d <= last).then(|| format!("{y:04}-{m:02}-{d:02}"))
 }
 #[cfg(windows)]
 fn online_pids() -> HashSet<u32> {
@@ -129,6 +167,9 @@ fn online_pids() -> HashSet<u32> {
 fn installed() -> HashMap<String, App> {
     use winreg::{enums::*, RegKey};
     let mut result = HashMap::new();
+    // Some uninstall records have a product directory and date but only
+    // advertise an uninstaller icon. Require an unambiguous directory match.
+    let mut dates: HashMap<String, HashSet<String>> = HashMap::new();
     for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
             for (base, key) in [
@@ -146,6 +187,26 @@ fn installed() -> HashMap<String, App> {
                     let Ok(entry) = dir.open_subkey_with_flags(&id, KEY_READ | view) else {
                         continue;
                     };
+                    let date = entry
+                        .get_value::<String, _>("InstallDate")
+                        .ok()
+                        .and_then(|date| install_date(&date));
+                    let location = entry
+                        .get_value::<String, _>("InstallLocation")
+                        .ok()
+                        .map(|s| {
+                            s.trim()
+                                .trim_matches('"')
+                                .trim_end_matches(['\\', '/'])
+                                .to_owned()
+                        })
+                        .filter(|s| !s.starts_with(r"\\") && std::path::Path::new(s).is_absolute());
+                    if let (Some(dir), Some(stamp)) = (&location, &date) {
+                        dates
+                            .entry(dir.to_lowercase())
+                            .or_default()
+                            .insert(stamp.clone());
+                    }
                     let Ok(raw) = entry.get_value::<String, _>(key) else {
                         continue;
                     };
@@ -165,17 +226,59 @@ fn installed() -> HashMap<String, App> {
                     }
                     let name = entry
                         .get_value::<String, _>("DisplayName")
-                        .unwrap_or_else(|_| basename(file).to_owned());
-                    result.entry(file.to_lowercase()).or_insert(App {
-                        name,
-                        path: file.into(),
-                        running: false,
-                        online: false,
-                        installed: true,
+                        .ok()
+                        .filter(|name| !name.trim().is_empty());
+                    let root = location.filter(|s| {
+                        std::path::Path::new(&file.to_lowercase()).starts_with(s.to_lowercase())
                     });
+                    // "App Paths" can be seen before the uninstall entry.
+                    let app = result.entry(file.to_lowercase()).or_insert_with(|| App {
+                        name: basename(file).to_owned(),
+                        path: file.into(),
+                        installed: true,
+                        ..App::default()
+                    });
+                    if let Some(name) = name {
+                        if app.name.eq_ignore_ascii_case(basename(file)) {
+                            app.name = name;
+                        }
+                    }
+                    if app.install_date.is_none() {
+                        app.install_date = date;
+                    }
+                    if app.install_root.is_none() {
+                        app.install_root = root;
+                    }
                 }
             }
         }
+    }
+    for app in result.values_mut().filter(|a| a.install_date.is_none()) {
+        let dir = app
+            .install_root
+            .as_deref()
+            .map(std::path::Path::new)
+            .or_else(|| std::path::Path::new(&app.path).parent());
+        let Some(dir) = dir else { continue };
+        if let Some(root) = app.install_root.as_ref() {
+            if let Some(values) = dates
+                .get(&root.to_lowercase())
+                .filter(|values| values.len() == 1)
+            {
+                app.install_date = values.iter().next().cloned();
+                continue;
+            }
+        }
+        // Keep the folder creation time separate from the registered date.
+        // The optional estimate is computed locally only for dedicated folders.
+        app.directory_created_ms = dir
+            .symlink_metadata()
+            .ok()
+            .filter(|m| m.is_dir() && !m.is_symlink())
+            .and_then(|m| m.created().ok())
+            .filter(|t| *t <= std::time::SystemTime::now())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| d.as_millis().try_into().ok());
     }
     result
 }
@@ -296,6 +399,7 @@ fn installed() -> HashMap<String, App> {
                         running: false,
                         online: false,
                         installed: true,
+                        ..App::default()
                     },
                 );
             }
@@ -324,6 +428,7 @@ pub fn discover() -> Vec<App> {
             running: true,
             online: false,
             installed: false,
+            ..App::default()
         });
         a.running = true;
         a.online |= active.contains(&pid.as_u32());
@@ -356,6 +461,27 @@ pub fn connections(v: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_dates_are_calendar_dates_not_ambiguous_times() {
+        for raw in ["20240229", "2024-02-29", " 2024/02/29 "] {
+            assert_eq!(install_date(raw).as_deref(), Some("2024-02-29"));
+        }
+        for raw in [
+            "",
+            "0",
+            "20250229",
+            "19000229",
+            "20251301",
+            "20260431",
+            "20260010",
+            "2024/02-05",
+            "10/01/2025",
+            "2025年12月",
+        ] {
+            assert!(install_date(raw).is_none());
+        }
+    }
 
     #[test]
     fn identifies_this_running_program_with_an_established_connection() {

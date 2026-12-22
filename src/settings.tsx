@@ -4,6 +4,8 @@ import { useApp } from "./store";
 import { Trend } from "./dashboard";
 import { appRule, base, connectionDirection, size, type Action } from "./types";
 import { useTrafficFilter } from "./traffic";
+import { siteIndex } from "./catalog";
+import { siteName, siteQuery, siteMatches } from "./sites";
 import { ProxyWatch } from "./proxy";
 import { rpc, frame } from "./api";
 import pkg from "../package.json";
@@ -24,6 +26,100 @@ function Setting({
       </div>
       <div className="flex wrap">{children}</div>
     </div>
+  );
+}
+function McpSettings({ command }: { command?: string }) {
+  const { say, tell } = useApp();
+  const [checking, setChecking] = useState(false);
+  const [result, status] = useState("");
+  const [format, setFormat] = useState("codex");
+  const path = command || "";
+  const config =
+    format === "codex"
+      ? "[mcp_servers.winarter]\ncommand = " +
+        JSON.stringify(path) +
+        '\nargs = ["--mcp"]'
+      : JSON.stringify(
+          { mcpServers: { winarter: { command: path, args: ["--mcp"] } } },
+          null,
+          2,
+        );
+  async function check() {
+    setChecking(true);
+    status("");
+    try {
+      const info = await rpc<{
+        version: string;
+        count: number;
+        running: boolean;
+      }>("mcpCheck");
+      status(
+        "本机握手成功 · v" +
+          info.version +
+          " · " +
+          info.count +
+          " 个工具 · " +
+          (info.running ? "已连接后台" : "后台未运行"),
+      );
+    } catch (e) {
+      status("MCP 检测失败");
+      say(e);
+    } finally {
+      setChecking(false);
+    }
+  }
+  return (
+    <>
+      <h2 className="sectionTitle">MCP 服务</h2>
+      <section className="panel settings">
+        <Setting
+          name="本机只读连接"
+          description="通过标准输入输出查询连接状态、统计规则、测试匹配或批量分类。由客户端按需启动，无需开放端口。"
+        >
+          <button disabled={checking || !path} onClick={check}>
+            {checking ? "握手中…" : "检测 MCP 连接"}
+          </button>
+        </Setting>
+        {result && (
+          <p className="mcpStatus" role="status">
+            {result}
+          </p>
+        )}
+        <details className="mcpSetup">
+          <summary>连接 Codex 或其他 MCP 客户端</summary>
+          <div className="flex">
+            <select
+              aria-label="MCP 配置格式"
+              value={format}
+              onChange={(e) => setFormat(e.target.value)}
+            >
+              <option value="codex">Codex · TOML</option>
+              <option value="json">通用 · JSON</option>
+            </select>
+            <button
+              disabled={!path}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(config);
+                  tell("已复制 MCP 配置");
+                } catch {
+                  tell("请选中下方配置复制");
+                }
+              }}
+            >
+              复制配置
+            </button>
+          </div>
+          <pre>{path ? config : "正在定位 Winarter…"}</pre>
+          <p>
+            将配置合并到
+            {format === "codex" ? " Codex 的 config.toml" : "客户端的 MCP 配置"}
+            ，保留原有服务。重启客户端后可调用
+            winarter_status。检测只验证本机服务，不会修改客户端设置。
+          </p>
+        </details>
+      </section>
+    </>
   );
 }
 export function Options({ guard }: { guard: boolean }) {
@@ -50,6 +146,7 @@ export function Options({ guard }: { guard: boolean }) {
     verge: false,
     platform: "",
     guardVersion: null as string | null,
+    mcpCommand: "",
   });
   const loadOptions = () =>
     rpc<typeof system>("options").then(setSystem).catch(say);
@@ -324,6 +421,7 @@ export function Options({ guard }: { guard: boolean }) {
           </button>
         </Setting>
       </section>
+      <McpSettings command={system.mcpCommand} />
       <h2 className="sectionTitle">浏览器扩展</h2>
       <section className="panel settings">
         {system.platform === "macos" && (
@@ -449,15 +547,23 @@ export function Options({ guard }: { guard: boolean }) {
 }
 export function Monitor() {
   const { state, query } = useApp();
-  const list = state.connections.filter((c) =>
-    (c.app + " " + c.host + " " + c.chain?.join(" "))
-      .toLowerCase()
-      .includes(query.toLowerCase()),
+  const sites = siteIndex(state.policy.rules);
+  const q = siteQuery(query);
+  const list = state.connections.filter(
+    (c) =>
+      siteMatches(c.host, q) ||
+      (c.app + " " + c.chain?.join(" "))
+        .toLowerCase()
+        .includes(query.toLowerCase()),
   );
   const traffic = useTrafficFilter(
-    list.map((c) => ({ r: appRule(state.policy.rules, c.app), list: [c] })),
+    list.map((c) => ({
+      r: appRule(state.policy.rules, c.app),
+      website: sites.match(c.host, c.app),
+      list: [c],
+    })),
     () => {},
-    "live",
+    "monitor",
   );
   return (
     <>
@@ -486,7 +592,9 @@ export function Monitor() {
         {traffic.filtered.map(({ list: [c] }) => (
           <div key={c.id}>
             <span title={c.app}>{base(c.app) || "未知应用"}</span>
-            <span title={c.host}>{c.host || "域名未知"}</span>
+            <span title={c.host ? siteName(c.host) + " · " + c.host : ""}>
+              {c.host || "域名未知"}
+            </span>
             <span title={c.chain?.join(" ← ")}>
               {connectionDirection(c) === "direct"
                 ? "直连"

@@ -21,3 +21,40 @@ assert.equal(out.readUInt32LE(), out.length - 4);
 const response = JSON.parse(out.subarray(4));
 assert.ok(response.error === "服务未运行" || response.site === "example.org");
 console.log("Native host framing and startup passed");
+
+// Exercise stdio on the packaged executable too. A Windows release is a GUI
+// binary, macOS uses an app bundle, and Linux may start an AppImage launcher.
+const messages = [
+  {
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "package-check", version: "1" },
+    },
+  },
+  { method: "notifications/initialized" },
+  { id: 2, method: "tools/list" },
+  {
+    id: 3,
+    method: "tools/call",
+    params: { name: "winarter_status", arguments: {} },
+  },
+];
+const replies = execFileSync(resolve(process.argv[2]), ["--mcp"], {
+  input:
+    messages.map((m) => JSON.stringify({ jsonrpc: "2.0", ...m })).join("\n") +
+    "\n",
+  timeout: 30000,
+  windowsHide: true,
+  encoding: "utf8",
+})
+  .trim()
+  .split(/\r?\n/)
+  .map((line) => JSON.parse(line));
+assert.equal(replies.length, 3);
+assert.equal(replies[0].result.serverInfo.name, "winarter");
+assert.equal(replies[1].result.tools.length, 4);
+assert.equal(typeof replies[2].result.structuredContent.running, "boolean");
+console.log("Packaged MCP handshake, tool discovery and status passed");

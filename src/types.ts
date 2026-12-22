@@ -25,6 +25,9 @@ export type AppInfo = {
   running: boolean;
   online: boolean;
   installed: boolean;
+  installDate?: string;
+  installRoot?: string;
+  directoryCreatedMs?: number;
 };
 export type Connection = {
   id: string;

@@ -27,10 +27,12 @@ def test(home):
         time.sleep(.1)
     ep = json.loads(state.read_text(encoding='utf8'))
     flows = []
+    helpers = []
     def rpc(obj):
         if obj['op']=='apps':
-            return [dict(name=n,path='C:\\Apps\\'+n+'.exe',running=i<3,online=i<2,installed=True)
-                    for i,n in enumerate(['Steam','Chrome','Telegram','微信','VS Code','Edge'])]
+            dates = ['2024-02-29','2026-02-01']+[None]*4
+            return [dict(name=n,path='C:\\Apps\\'+n+'.exe',running=i<3,online=i<2,installed=True,installDate=dates[i])
+                    for i,n in enumerate(['Steam','Chrome','Telegram','微信','VS Code','Edge'])]+helpers
         if obj['op']=='options':
             return {"platform":"windows","autostart":False,"verge":False, "guardVersion":"0.1.0"}
         if obj['op']=='appProxy':
@@ -122,6 +124,40 @@ def test(home):
                 dialog.get_by_role('button',name='保存到本地').click()
                 expect(dialog).to_have_count(0)
             shot('sites')
+            expect(page.locator('.list .groupLine')).to_have_count(1)
+            button('展开 GitHub').click()
+            expect(page.locator('.list .nested')).to_have_count(2)
+            button('筛选直连').click()
+            expect(items).to_have_count(1)
+            expect(items.first).to_contain_text('docs.github.com')
+            button('筛选代理').click()
+            expect(items).to_have_count(1)
+            expect(items.first.locator('.name')).to_have_attribute('title','github.com')
+            button('筛选未设置').click()
+            expect(items).to_have_count(0)
+            button('筛选全部').click()
+            button('合并子域名').click()
+            expect(items).to_have_count(2)
+            button('合并子域名').click()
+            expect(items).to_have_count(1)
+            flows.extend([
+                dict(id='web1', host='docs.github.com', app='Web.exe', chain=['Relay B'], download=30, upload=1, rule='fixture'),
+                dict(id='web2', host='github.com', app='Web.exe', chain=['DIRECT'], download=12, upload=1, rule='fixture')
+            ])
+            button('联网中').click()
+            page.get_by_label('筛选依据').select_option('live')
+            button('筛选直连').click()
+            expect(page.locator(".list .name[title='github.com']")).to_have_count(1)
+            button('筛选代理').click()
+            expect(page.locator(".list .name[title='docs.github.com']")).to_have_count(1)
+            tab('网络监控')
+            page.get_by_label('筛选依据').select_option('website')
+            button('筛选直连').click()
+            expect(page.locator('.monitor')).to_contain_text('docs.github.com')
+            expect(page.locator('.monitor')).to_contain_text('Relay B')
+            button('筛选代理').click()
+            expect(page.locator('.monitor')).not_to_contain_text('docs.github.com')
+            expect(page.locator('.monitor')).to_contain_text('github.com')
             tab('规则管理')
             page.get_by_placeholder('github.com').fill('docs.github.com')
             button('预测匹配结果').click()
@@ -141,9 +177,14 @@ def test(home):
             assert rpc({'op':'state'})['policy']['rules'][0]['domain']=='docs.github.com'
             shot('rules')
             rpc({'op':'extension','kind':'sync','browser':'chrome:test',
-                 'tabs':['github.com','help.example.org','example.net']})
+                 'tabs':['github.com','inherited.github.com','docs.github.com','help.example.org','example.net']})
             tab('网站管理')
             button('打开的标签页').click()
+            button('筛选未设置').click()
+            expect(items).to_have_count(2)
+            button('筛选代理').click()
+            expect(page.locator('.list .groupLine')).to_have_count(1)
+            button('筛选全部').click()
             page.get_by_label('全选未设置项').check()
             button('批量直连').click()
             expect(page.get_by_text('已保存到本地',exact=False)).to_be_visible()
@@ -152,6 +193,29 @@ def test(home):
             saved=rpc({'op':'state'})['policy']['rules']
             assert [r['action'] for r in saved if r['domain']=='github.com']==['proxy']
             assert len([r for r in saved if 'example.' in r['domain'] and r['action']=='direct'])==2
+            assert not any(r['domain']=='inherited.github.com' for r in saved)
+            tab('应用管理')
+            button('已安装').click()
+            page.get_by_label('应用排序').select_option('newest')
+            expect(items.first).to_contain_text('Chrome')
+            page.get_by_label('应用排序').select_option('oldest')
+            expect(items.first).to_contain_text('Steam')
+            page.get_by_label('应用排序').select_option('smart')
+            helpers.extend([dict(name=n,path='C:\\Tools\\Widget\\'+n+'.exe',running=True,online=False,installed=(n=='Widget'))
+                            for n in ['Widget','WidgetHelper','WidgetService']])
+            button('全部应用').click()
+            button('重新扫描').click()
+            button('展开 Widget').click()
+            expect(page.locator('.list .nested')).to_have_count(3)
+            button('补全代理').click()
+            expect(page.get_by_role('dialog')).to_contain_text('3 个程序')
+            button('确认代理').click()
+            expect(page.get_by_role('dialog')).to_have_count(0)
+            expect(page.locator('.groupLine')).to_contain_text('代理 3')
+            after = rpc({'op':'state'})['policy']['rules']
+            assert len([r for r in after if 'Widget' in r['app'] and r['action']=='proxy'])==3
+            assert all(any(x==r for x in after) for r in saved)
+            print('Grouped apps, installation order, inherited site filters and scoped batch actions passed')
             tab('设置')
             button('暂停记录').click()
             expect(button('继续记录')).to_be_attached()

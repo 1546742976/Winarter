@@ -17,6 +17,20 @@ for (const browser of ["chromium", "firefox", "safari"]) {
   });
   for (const name of ["popup.html", "popup.css"])
     copyFileSync("extension/" + name, dest + "/" + name);
+  // The desktop bundles these resources too. Include the license with each
+  // extension in case a user copies only that browser's folder.
+  writeFileSync(
+    dest + "/THIRD_PARTY_NOTICES.txt",
+    ["tldts", "tldts-core"]
+      .map(
+        (name) =>
+          name +
+          "\n" +
+          readFileSync("node_modules/" + name + "/LICENSE", "utf8"),
+      )
+      .join("\n\n") +
+      "\nPublic Suffix List · https://publicsuffix.org/list/ · https://mozilla.org/MPL/2.0/\n",
+  );
   copyFileSync("src-tauri/icons/128x128.png", dest + "/icon.png");
   const manifest = {
     manifest_version: 3,

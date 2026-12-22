@@ -61,6 +61,7 @@ fn window_action(window: tauri::WebviewWindow, action: String) {
 fn main() -> anyhow::Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
     match args.get(1).map(String::as_str) {
+        Some("--mcp") => return winarter::mcp::stdio(),
         #[cfg(all(debug_assertions, windows))]
         Some("--ci-host")
             if std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")

@@ -5,6 +5,7 @@ pub mod discovery;
 pub mod engine;
 pub mod guard;
 pub mod http;
+pub mod mcp;
 pub mod platform;
 pub mod rules;
 #[cfg(any(target_os = "macos", test))]

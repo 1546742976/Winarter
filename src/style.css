@@ -622,10 +622,95 @@ option {
   opacity: 0.76;
   font-size: 12px;
 }
+.catalogBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.catalogBar .trafficFilters {
+  margin: 0;
+}
+.catalogBar > select {
+  margin-left: auto;
+  font-size: 13px;
+  min-height: 32px;
+  padding: 5px 10px;
+}
+.identity {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+  text-align: left;
+}
+.identity small,
+.identity b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.identity small,
+.groupCounts {
+  color: var(--muted);
+  font-size: 12px;
+}
+.groupCounts,
+.domainName {
+  margin-top: 6px;
+}
+.groupPreview {
+  max-height: 24vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.detail .member {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) 14px;
+  gap: 9px;
+  width: 100%;
+  padding: 10px 0;
+  color: #eee;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.member .cut {
+  max-width: 94px;
+}
+.member:hover .identity b {
+  text-decoration: underline;
+}
+.detail .member .identity small {
+  font-size: 11px;
+}
+.groupDetail p.muted {
+  margin: 12px 0;
+}
+.siteSuggestion {
+  margin: 4px 0 8px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
 .flowHint {
   color: #aaa;
   font-size: 12px;
   margin: -2px 0 10px;
+}
+.dateHint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 15px;
+  justify-content: space-between;
+}
+.dateHint label {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0;
+  gap: 6px;
+  cursor: pointer;
 }
 .flowSummary {
   margin-top: 16px;
@@ -726,6 +811,64 @@ option {
   background: #202020;
   border: 1px solid #414141;
   border-radius: 10px;
+}
+.gridRow.groupLine {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border-radius: 0;
+}
+.gridRow.groupLine.selected {
+  border-radius: 10px;
+  background: var(--hover);
+}
+.groupLine .name > svg {
+  flex-shrink: 0;
+  color: #bbb;
+}
+.groupPolicy {
+  color: #ccc;
+  font-weight: 400;
+}
+.mcpSetup {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.mcpSetup summary {
+  cursor: pointer;
+}
+.mcpSetup .flex {
+  margin: 14px 0;
+}
+.mcpSetup pre {
+  max-height: 200px;
+  padding: 12px;
+  overflow: auto;
+  background: #0c0c0c;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.mcpSetup p,
+.mcpStatus {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 8px 0 14px;
+}
+.gridRow.nested .name {
+  padding-left: 12px;
+  border-left: 1px solid #444;
+}
+.gridRow.nested .avatar {
+  display: none;
+}
+.gridRow.nested {
+  min-height: 54px;
+}
+.gridRow.nested .name b {
+  font-size: 13px;
 }
 .item .link {
   justify-self: start;

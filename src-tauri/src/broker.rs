@@ -74,10 +74,16 @@ pub fn single(name: &str) -> Result<fs::File> {
     Ok(lock)
 }
 fn send(req: &Value) -> Result<Value> {
+    send_with_timeout(req, Duration::from_secs(50))
+}
+pub(crate) fn monitor_state() -> Result<Value> {
+    send_with_timeout(&json!({"op":"proxyState"}), Duration::from_secs(3))
+}
+fn send_with_timeout(req: &Value, timeout: Duration) -> Result<Value> {
     let ep: Endpoint = storage::load("service.json")?;
     ensure!(ep.port > 0 && ep.token.len() >= 32, "服务未运行");
     let c = http::tcp(SocketAddr::from(([127, 0, 0, 1], ep.port)))?;
-    c.set_read_timeout(Some(Duration::from_secs(50)))?;
+    c.set_read_timeout(Some(timeout))?;
     let mut res = http::request(Box::new(c), &ep.token, "POST", "/rpc", Some(req))?;
     if let Some(e) = res["error"].as_str() {
         bail!("{e}")

@@ -21,6 +21,8 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def verify_service_detection(page, home, binary):
     """Launch a disposable service-mode core after the UI is already open."""
     page.locator("nav").get_by_role("button", name="设置").click()
+    page.get_by_role("button", name="检测 MCP 连接").click()
+    expect(page.locator(".mcpStatus")).to_contain_text("4 个工具 · 已连接后台", timeout=10000)
     attach = page.get_by_role("button", name="备份并接入", exact=True)
     expect(attach).to_be_disabled()
     owner = secrets.token_hex(32)

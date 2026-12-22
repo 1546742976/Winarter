@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
   ChevronRight,
   Ellipsis,
@@ -12,30 +12,53 @@ import { rpc } from "./api";
 import { FlowSummary, useTrafficFilter } from "./traffic";
 import { AppProxy } from "./proxy";
 import {
-  appMatch,
-  appRule,
   base,
   fresh,
-  hostMatch,
   label,
   observed,
   trafficLabel,
   size,
   title,
   type Rule,
-  type Connection,
 } from "./types";
-type Row = {
-  key: string;
-  name: string;
-  status: string;
-  app: string;
-  domain: string;
-  r?: Rule;
-  inherited?: Rule;
-  child?: boolean;
-  list: Connection[];
-};
+import {
+  applicationRows,
+  groupRows,
+  sortOptions,
+  websiteRows,
+  type Sort,
+  type Row,
+  type Bucket,
+} from "./catalog";
+import { GroupLine, GroupDetail, Identity } from "./groups";
+import { siteSuggestion, siteMatches, siteQuery } from "./sites";
+
+function usePreference<T extends string>(
+  name: string,
+  initial: T,
+  allowed: string[],
+) {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const stored = localStorage.getItem(name);
+      if (stored && allowed.includes(stored)) return stored as T;
+    } catch {
+      /* optional preference storage */
+    }
+    return initial;
+  });
+  return [
+    value,
+    (next: T) => {
+      setValue(next);
+      try {
+        localStorage.setItem(name, next);
+      } catch {
+        /* keep the choice for this session */
+      }
+    },
+  ] as const;
+}
 export function Manage({ sites }: { sites: boolean }) {
   const {
     state,
@@ -54,163 +77,83 @@ export function Manage({ sites }: { sites: boolean }) {
     [tab, setTab] = useState(0),
     [key, select] = useState(""),
     [limit, show] = useState(100);
+  const [expanded, expand] = useState<string[]>([]);
+  const [merge, setMerge] = usePreference<"on" | "off">(
+    sites ? "groupSites" : "groupApps",
+    "on",
+    ["on", "off"],
+  );
+  const [sort, setSort] = usePreference<Sort>(
+    "appSort",
+    "smart",
+    Object.keys(sortOptions),
+  );
+  const [estimate, setEstimate] = usePreference<"on" | "off">(
+    "estimateInstallDate",
+    "off",
+    ["on", "off"],
+  );
+  const byDate = !sites && (sort === "newest" || sort === "oldest");
+  const estimates = byDate && estimate === "on";
   const tabs = sites
-    ? ["已设规则", "打开的标签页", "最近联网域名"]
-    : ["全部应用", "运行中", "联网中", "已设规则"];
-  const q = query.trim().toLowerCase(),
-    rules = state.policy.rules;
-  const candidatesByTab = useMemo(() => {
-    const result: Row[] = [];
-    const groups = new Map<string, Connection[]>();
-    // A process name without a path is only attributable when unambiguous.
-    const paths = new Map<string, string>();
-    for (const a of apps) {
-      const name = base(a.path).toLowerCase();
-      paths.set(name, paths.has(name) ? "" : a.path.toLowerCase());
-    }
-    for (const c of state.connections) {
-      if (!c.app) continue;
-      const k = paths.get(c.app.toLowerCase()) || c.app.toLowerCase();
-      const v = groups.get(k) || [];
-      v.push(c);
-      groups.set(k, v);
-    }
-    if (sites) {
-      const websites = rules.filter((r) => r.domain);
-      const domains = new Set(websites.map((r) => r.domain));
-      const build = (h: string, r?: Rule) => {
-        if (!h.toLowerCase().includes(q) && !r?.app.toLowerCase().includes(q))
-          return;
-        const child = h
-          .split(".")
-          .some((_, i, a) => i > 0 && domains.has(a.slice(i).join(".")));
-        const list = state.connections.filter(
-          (c) => c.host === h && (!r || appMatch(r.app, c.app)),
-        );
-        result.push({
-          key: tab === 0 && r ? r.id : h,
-          name: h,
-          status: r?.app ? base(r.app) : "所有应用",
-          app: r?.app || "",
-          domain: h,
-          r,
-          inherited: !r
-            ? websites.find((x) => !x.app && !x.disabled && hostMatch(x, h))
-            : undefined,
-          child,
-          list,
-        });
-      };
-      if (tab === 0)
-        websites
-          .slice()
-          .sort((a, b) =>
-            a.domain
-              .split(".")
-              .reverse()
-              .join(".")
-              .localeCompare(b.domain.split(".").reverse().join(".")),
-          )
-          .forEach((r) => build(r.domain, r));
-      else
-        (tab === 1 ? state.tabs : state.history).forEach((h) =>
-          build(
-            h,
-            websites.find((r) => r.domain === h && !r.app),
-          ),
-        );
-    } else {
-      const appRules = rules.filter((r) => !r.domain);
-      const known = new Set(
-        apps.flatMap((a) => [a.path.toLowerCase(), base(a.path).toLowerCase()]),
-      );
-      for (const a of apps) {
-        const r =
-          appRule(appRules, a.path) ||
-          appRules.find((r) => appMatch(r.app, a.path));
-        if (!(a.name + " " + a.path).toLowerCase().includes(q)) continue;
-        const list = groups.get(a.path.toLowerCase()) || [];
-        const online = a.online || list.length > 0;
-        if (
-          (tab === 1 && !a.running) ||
-          (tab === 2 && !online) ||
-          (tab === 3 && !r)
-        )
-          continue;
-        result.push({
-          key: a.path,
-          name: a.name.replace(/\.exe$/i, ""),
-          status: online ? "联网中" : a.running ? "运行中" : "未运行",
-          app: a.path,
-          domain: "",
-          r,
-          list,
-        });
-      }
-      // The core may identify processes that exited since the last local scan.
-      const detected = new Set(apps.map((a) => a.path.toLowerCase()));
-      for (const c of state.connections) {
-        if (
-          !c.app ||
-          paths.get(c.app.toLowerCase()) ||
-          detected.has(c.app.toLowerCase()) ||
-          !c.app.toLowerCase().includes(q) ||
-          tab === 1
-        )
-          continue;
-        detected.add(c.app.toLowerCase());
-        const r =
-          appRule(appRules, c.app) ||
-          appRules.find((r) => appMatch(r.app, c.app));
-        known.add(c.app.toLowerCase());
-        known.add(base(c.app).toLowerCase());
-        if (tab !== 3 || r)
-          result.push({
-            key: c.app,
-            name: base(c.app),
-            status: "内核连接",
-            app: c.app,
-            domain: "",
-            r,
-            list: groups.get(c.app.toLowerCase()) || [],
-          });
-      }
-      for (const r of appRules)
-        if (
-          !known.has(r.app.toLowerCase()) &&
-          r.app.toLowerCase().includes(q) &&
-          tab !== 1 &&
-          tab !== 2
-        )
-          result.push({
-            key: r.id,
-            name: base(r.app),
-            status: "未检测到",
-            app: r.app,
-            domain: "",
-            r,
-            list: groups.get(r.app.toLowerCase()) || [],
-          });
-    }
-    return result;
-  }, [
-    q,
-    state.connections,
-    apps,
-    rules,
-    sites,
-    tab,
-    state.tabs,
-    state.history,
-  ]);
-  const traffic = useTrafficFilter(candidatesByTab, () => {
+    ? ["已设规则", "打开的标签页", "最近联网域名", "联网中"]
+    : ["全部应用", "运行中", "联网中", "已设规则", "已安装"];
+  const rules = state.policy.rules;
+  const q = query.trim().toLowerCase();
+  const candidatesByTab = useMemo(
+    () =>
+      sites
+        ? websiteRows(state, tab, q)
+        : applicationRows(state, apps, tab, q, estimates),
+    [
+      sites,
+      tab,
+      q,
+      apps,
+      rules,
+      state.tabs,
+      state.history,
+      state.connections,
+      estimates,
+    ],
+  );
+  const reset = () => {
     select("");
+    mark([]);
+    expand([]);
     show(100);
-  });
-  const rows = sites ? candidatesByTab : traffic.filtered;
-  const row = rows.find((x) => x.key === key) || rows[0];
+  };
+  const traffic = useTrafficFilter(
+    candidatesByTab,
+    reset,
+    sites ? "sites" : "apps",
+  );
+  const rows = traffic.filtered;
+  const grouped = groupRows(rows, merge === "on", sites ? "smart" : sort);
+  const pageGroups = grouped.slice(0, limit);
+  const active =
+    pageGroups.find(
+      (g) => g.key === key || g.members.some((r) => r.key === key),
+    ) || pageGroups[0];
+  const activeMember = active?.members.find((r) => r.key === key);
+  const row =
+    active?.members.length === 1
+      ? active.members[0]
+      : active && expanded.includes(active.key)
+        ? activeMember
+        : undefined;
   const batch = sites && tab > 0;
-  const candidates = batch ? rows.filter((r) => !r.r).map((r) => r.domain) : [];
+  const candidates = batch
+    ? rows.filter((r) => !r.r && !r.inherited).map((r) => r.domain)
+    : [];
+  function toggle(group: Bucket) {
+    select(group.key);
+    expand((before) =>
+      before.includes(group.key)
+        ? before.filter((k) => k !== group.key)
+        : [...before, group.key],
+    );
+  }
   const selected = candidates.filter((h) => checked.includes(h));
   function addSelected(action: "proxy" | "direct") {
     const additions = selected.map((domain) => ({ ...fresh(domain), action }));
@@ -232,8 +175,17 @@ export function Manage({ sites }: { sites: boolean }) {
         {(["proxy", "direct"] as const).map((v, i) => (
           <button
             key={v}
-            aria-label={x.name + (i ? "直连" : "代理")}
-            aria-pressed={!x.r?.disabled && x.r?.action === v}
+            aria-label={(x.domain || x.name) + (i ? "直连" : "代理")}
+            aria-pressed={
+              x.inherited
+                ? x.inherited.action === v
+                : !x.r?.disabled && x.r?.action === v
+            }
+            title={
+              x.inherited
+                ? "继承自 " + x.inherited.domain + "，点击为当前域名单独设置"
+                : undefined
+            }
             onClick={(e) => {
               e.stopPropagation();
               set(x, v);
@@ -254,8 +206,25 @@ export function Manage({ sites }: { sites: boolean }) {
     <>
       <div className="heading">
         <h1>{sites ? "网站管理" : "应用管理"}</h1>
-        <small>{rows.length} 项</small>
+        <small>
+          {rows.length} 项
+          {grouped.length < rows.length && " · " + grouped.length + " 组"}
+        </small>
         <div className="push flex">
+          <button
+            aria-pressed={merge === "on"}
+            title={
+              sites
+                ? "按主域名折叠，保留单独的例外规则"
+                : "按安装目录和程序名称归组，不修改规则"
+            }
+            onClick={() => {
+              setMerge(merge === "on" ? "off" : "on");
+              reset();
+            }}
+          >
+            {sites ? "合并子域名" : "合并同类"}
+          </button>
           {!sites && (
             <button aria-label="重新扫描" onClick={scan}>
               <RefreshCw size={16} />
@@ -276,20 +245,55 @@ export function Manage({ sites }: { sites: boolean }) {
             aria-pressed={i === tab}
             key={x}
             onClick={() => {
-              select("");
-              mark([]);
+              reset();
               setTab(i);
-              show(100);
             }}
           >
             {x}
           </button>
         ))}
       </div>
-      {!sites && traffic.controls}
-      {!sites && traffic.live && (
+      <div className="catalogBar">
+        {traffic.controls}
+        {!sites && (
+          <select
+            aria-label="应用排序"
+            value={sort}
+            onChange={(e) => {
+              setSort(e.target.value as Sort);
+              reset();
+            }}
+          >
+            {Object.entries(sortOptions).map(([value, text]) => (
+              <option key={value} value={value}>
+                {text}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      {byDate && (
+        <div className="flowHint dateHint">
+          <span>日期未知的排在最后。系统登记日期可能随更新而改变。</span>
+          {apps.some((a) => a.directoryCreatedMs) && (
+            <label className="flex">
+              <input
+                type="checkbox"
+                checked={estimate === "on"}
+                onChange={(e) => {
+                  setEstimate(e.target.checked ? "on" : "off");
+                  reset();
+                }}
+              />
+              缺失时用安装目录创建日估算
+            </label>
+          )}
+        </div>
+      )}
+      {traffic.live && (
         <p className="flowHint">
-          仅统计 Clash 观察到的连接。同一应用可同时出现在直连和代理中。
+          仅统计 Clash 观察到的连接。同一{sites ? "网站" : "应用"}
+          可同时出现在直连和代理中。
         </p>
       )}
       {sites && tab === 1 && (
@@ -336,89 +340,143 @@ export function Manage({ sites }: { sites: boolean }) {
       <div className="split">
         <section className="list">
           <div className="gridRow header">
-            <span>{sites ? "域名" : "应用"}</span>
+            <span>{sites ? "网站与域名" : "应用"}</span>
             <span>{sites ? "适用范围" : "状态"}</span>
             <span>规则策略</span>
             <span>{sites ? "实际连接" : "流量去向"}</span>
             <span />
           </div>
-          {rows.slice(0, limit).map((x) => (
-            <div
-              key={x.key}
-              className={
-                "gridRow item " + (x.key === row?.key ? "selected" : "")
-              }
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && e.target === e.currentTarget)
-                  select(x.key);
-              }}
-              onClick={() => select(x.key)}
-            >
-              <div className="flex name" title={x.app || x.domain}>
-                {batch && !x.r && (
-                  <input
-                    type="checkbox"
-                    aria-label={"选择 " + x.domain}
-                    checked={checked.includes(x.domain)}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) =>
-                      mark(
-                        e.target.checked
-                          ? [...checked, x.domain]
-                          : checked.filter((h) => h !== x.domain),
-                      )
-                    }
+          {pageGroups.map((group) => {
+            const multiple = group.members.length > 1;
+            const open = expanded.includes(group.key);
+            return (
+              <Fragment key={group.key}>
+                {multiple && (
+                  <GroupLine
+                    group={group}
+                    open={open}
+                    active={active === group && !row}
+                    toggle={() => toggle(group)}
                   />
                 )}
-                {sites ? (
-                  x.child && <span className="muted">└</span>
-                ) : (
-                  <span className="avatar">{x.name[0]?.toUpperCase()}</span>
-                )}
-                <b>{x.name}</b>
-              </div>
-              <span title={x.status}>{x.status}</span>
-              {!x.r ||
-              (!x.r.disabled && ["proxy", "direct"].includes(x.r.action)) ? (
-                quick(x)
-              ) : (
-                <button
-                  className="link cut"
-                  title={label(x.r)}
-                  onClick={() => edit(x.r!)}
-                >
-                  {label(x.r)} ⌄
-                </button>
-              )}
-              <span title={observed(x.list)}>
-                {sites ? observed(x.list) : trafficLabel(x.list)}
-              </span>
-              <ChevronRight size={15} />
-            </div>
-          ))}
+                {(!multiple || open) &&
+                  group.members.map((x) => (
+                    <div
+                      key={x.key}
+                      className={
+                        "gridRow item " +
+                        (multiple ? "nested " : "") +
+                        (x.key === row?.key ? "selected" : "")
+                      }
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && e.target === e.currentTarget)
+                          select(x.key);
+                      }}
+                      onClick={() => select(x.key)}
+                    >
+                      <div className="flex name" title={x.domain || x.app}>
+                        {batch && !x.r && !x.inherited && (
+                          <input
+                            type="checkbox"
+                            aria-label={"选择 " + x.domain}
+                            checked={checked.includes(x.domain)}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) =>
+                              mark(
+                                e.target.checked
+                                  ? [...checked, x.domain]
+                                  : checked.filter((h) => h !== x.domain),
+                              )
+                            }
+                          />
+                        )}
+                        {!sites && (
+                          <span className="avatar">
+                            {x.name[0]?.toUpperCase()}
+                          </span>
+                        )}
+                        <Identity
+                          title={sites && multiple ? x.domain : x.name}
+                          subtitle={
+                            sites
+                              ? multiple
+                                ? x.r?.exact
+                                  ? "仅此域名"
+                                  : x.inherited
+                                    ? "继承 " + x.inherited.domain
+                                    : undefined
+                                : x.domain
+                              : sort === "newest" ||
+                                  sort === "oldest" ||
+                                  tab === 4
+                                ? (x.estimated ? "估算 · " : "") +
+                                  (x.installDate || "日期未知")
+                                : multiple
+                                  ? base(x.app)
+                                  : undefined
+                          }
+                        />
+                      </div>
+                      <span title={x.status}>{x.status}</span>
+                      {!x.r ||
+                      (!x.r.disabled &&
+                        ["proxy", "direct"].includes(x.r.action)) ? (
+                        quick(x)
+                      ) : (
+                        <button
+                          className="link cut"
+                          title={label(x.r)}
+                          onClick={() => edit(x.r!)}
+                        >
+                          {label(x.r)} ⌄
+                        </button>
+                      )}
+                      <span title={observed(x.list)}>
+                        {sites ? observed(x.list) : trafficLabel(x.list)}
+                      </span>
+                      <ChevronRight size={15} />
+                    </div>
+                  ))}
+              </Fragment>
+            );
+          })}
           {!rows.length && (
             <div className="empty">
               {!sites && loadingApps
                 ? "正在识别本机应用…"
-                : q
+                : q || traffic.filter !== "all"
                   ? "没有匹配项"
                   : sites
                     ? [
                         "添加网站，为域名指定策略",
                         "暂未收到标签页",
                         "暂无联网域名",
+                        "暂无活动网站",
                       ][tab]
                     : "没有符合条件的应用"}
             </div>
           )}
-          {rows.length > limit && (
+          {grouped.length > limit && (
             <button onClick={() => show(limit + 100)}>显示更多</button>
           )}
         </section>
+        {active && !row && (
+          <GroupDetail
+            group={active}
+            pick={(member) => {
+              select(member.key);
+              if (!expanded.includes(active.key))
+                expand([...expanded, active.key]);
+            }}
+          />
+        )}
         {row && (
           <aside className="panel detail">
             <h2>{row.name}</h2>
+            {sites && row.domain !== row.name && (
+              <p className="domainName">{row.domain}</p>
+            )}
             <p className="path">
               {sites
                 ? row.r?.exact
@@ -438,6 +496,12 @@ export function Manage({ sites }: { sites: boolean }) {
               </dd>
               <dt>{sites ? "生效范围" : "运行状态"}</dt>
               <dd>{row.status}</dd>
+              {!sites && (
+                <>
+                  <dt>{row.estimated ? "安装日期（估算）" : "安装日期"}</dt>
+                  <dd>{row.installDate || "未知"}</dd>
+                </>
+              )}
               <dt>实际连接</dt>
               <dd>{sites ? observed(row.list) : trafficLabel(row.list)}</dd>
               <dt>{sites ? "子域名规则" : "活动连接下载量"}</dt>
@@ -487,6 +551,7 @@ export function Editor({ initial }: { initial: Rule }) {
       app: initial.app.trim(),
     }),
     [site, choose] = useState(initial.domain !== "" || !initial.app);
+  const suggestion = site ? siteSuggestion(r.domain) : undefined;
   const exists = state.policy.rules.some((x) => x.id === r.id);
   const patch = (p: Partial<Rule>) => set({ ...r, ...p });
   const pick = async () => {
@@ -534,6 +599,19 @@ export function Editor({ initial }: { initial: Rule }) {
               onChange={(e) => patch({ domain: e.target.value })}
             />
           </label>
+          {suggestion && (
+            <button
+              type="button"
+              className="link siteSuggestion"
+              onClick={() => patch({ domain: suggestion.host, exact: false })}
+            >
+              使用{" "}
+              {suggestion.title === suggestion.host
+                ? suggestion.host
+                : suggestion.title + " · " + suggestion.host}{" "}
+              及所有子域名
+            </button>
+          )}
           <label className="check">
             <input
               type="checkbox"
@@ -696,7 +774,10 @@ export function RuleList() {
       <div className="split">
         <section>
           {p.rules.map((r, i) => {
-            if (!title(r).toLowerCase().includes(query.toLowerCase()))
+            if (
+              !title(r).toLowerCase().includes(query.toLowerCase()) &&
+              !(r.domain && siteMatches(r.domain, siteQuery(query)))
+            )
               return null;
             const conflict = state.conflicts.find((c) => c.index === i);
             return (

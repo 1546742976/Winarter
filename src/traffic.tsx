@@ -11,23 +11,35 @@ import {
 } from "./types";
 import { useApp } from "./store";
 
-type Source = "rules" | "live";
+type Source = "rules" | "live" | "website";
 type Filter = Direction | "all";
-type Traffic = { r?: Rule; list: Connection[] };
+type Traffic = {
+  r?: Rule;
+  inherited?: Rule;
+  website?: Rule;
+  list: Connection[];
+};
 
 export function useTrafficFilter<T extends Traffic>(
   items: T[],
   reset: () => void,
-  initial: Source = "rules",
+  view: "sites" | "apps" | "monitor" = "apps",
 ) {
-  const [source, setSource] = useState<Source>(initial);
+  const sites = view === "sites";
+  const [source, setSource] = useState<Source>(
+    view === "monitor" ? "live" : "rules",
+  );
   const [filter, setFilter] = useState<Filter>("all");
   const live = source === "live";
   const counts = { all: items.length, direct: 0, proxy: 0, unset: 0, other: 0 };
   const filtered = items.filter((item) => {
     const values = live
       ? trafficDirections(item.list)
-      : new Set([ruleDirection(item.r)]);
+      : new Set([
+          ruleDirection(
+            source === "website" ? item.website : item.inherited || item.r,
+          ),
+        ]);
     for (const kind of values) counts[kind]++;
     return filter === "all" || values.has(filter);
   });
@@ -49,7 +61,8 @@ export function useTrafficFilter<T extends Traffic>(
           reset();
         }}
       >
-        <option value="rules">按应用规则</option>
+        <option value="rules">{sites ? "按网站规则" : "按应用规则"}</option>
+        {view === "monitor" && <option value="website">按网站规则</option>}
         <option value="live">按实际去向</option>
       </select>
       {(Object.keys(labels) as Filter[]).map((value) =>
@@ -62,7 +75,9 @@ export function useTrafficFilter<T extends Traffic>(
               value === "unset"
                 ? live
                   ? "暂无连接或内核未识别出口"
-                  : "没有启用的应用规则，网站规则仍可生效"
+                  : sites || source === "website"
+                    ? "没有启用或继承的网站规则，限定应用的例外仍可生效"
+                    : "没有启用的应用规则，网站规则仍可生效"
                 : value === "other"
                   ? live
                     ? "阻断或其他特殊出口"

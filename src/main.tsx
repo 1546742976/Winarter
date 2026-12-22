@@ -22,6 +22,7 @@ import { Manage, RuleList, Editor } from "./manage";
 import { Monitor, Options } from "./settings";
 import { frame, rpc } from "./api";
 import { base } from "./types";
+import { siteName, siteResults } from "./sites";
 import "./style.css";
 const icons = [
   House,
@@ -136,11 +137,10 @@ function App() {
   const foundApps = apps
     .filter((a) => (a.name + " " + a.path).toLowerCase().includes(q))
     .slice(0, 4);
-  const foundSites = Array.from(
-    new Set(
-      state.policy.rules.map((r) => r.domain).filter((s) => s && s.includes(q)),
-    ),
-  ).slice(0, 4);
+  const foundSites =
+    focus && q
+      ? siteResults(state.policy.rules.map((r) => r.domain).filter(Boolean), q)
+      : [];
   const quick = (web: boolean, s: string) => {
     navigate(web ? "网站管理" : "应用管理", s);
     search.current?.blur();
@@ -245,7 +245,7 @@ function App() {
               {foundSites.map((s) => (
                 <button key={s} onClick={() => quick(true, s)}>
                   <Globe size={15} />
-                  {s}
+                  {siteName(s) === s ? s : siteName(s) + " · " + s}
                 </button>
               ))}
               {!foundApps.length && !foundSites.length && (
