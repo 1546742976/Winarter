@@ -18,7 +18,7 @@ fn main() -> Result<()> {
         }
         println!(
             "{}",
-            serde_json::json!({"accelerators":detected,"gameCount":report.games.len(),"running":report.games.iter().filter(|g|g.running).map(|g|basename(&g.app)).collect::<Vec<_>>(),"attributed":conns.iter().filter(|c|c["gameApp"].is_string()).count()})
+            serde_json::json!({"accelerators":detected,"gameCount":report.games.len(),"games":report.games.iter().map(|g|serde_json::json!({"name":g.name,"source":g.source,"exe":basename(&g.app)})).collect::<Vec<_>>(),"running":report.games.iter().filter(|g|g.running).map(|g|basename(&g.app)).collect::<Vec<_>>(),"attributed":conns.iter().filter(|c|c["gameApp"].is_string()).count()})
         );
         return Ok(());
     }

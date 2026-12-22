@@ -10,11 +10,13 @@ mod library;
 mod products;
 mod routes;
 #[cfg(windows)]
+mod stores;
+#[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub(crate) use launch::client;
 #[cfg(windows)]
-pub(crate) use library::installed_client;
+pub(crate) use library::{installed_client, manage, request_rescan};
 pub(crate) use routes::Routes;
 
 use crate::rules::{basename, Rule};
@@ -146,6 +148,31 @@ fn game_title(exe: &str) -> Option<&'static str> {
         "diablo iv.exe" => "暗黑破坏神 IV",
         "starcraft.exe" | "sc2_x64.exe" => "星际争霸",
         "wutheringwaves.exe" => "鸣潮",
+        "tfttencentclient-win64-shipping.exe" => "云顶之弈",
+        "zenlesszonezero.exe" => "绝区零",
+        "bh3.exe" | "bh3oversea.exe" => "崩坏 3",
+        "wowclassic.exe" => "魔兽世界怀旧服",
+        "hearthstone.exe" => "炉石传说",
+        "diablo iii64.exe" => "暗黑破坏神 III",
+        "d2r.exe" => "暗黑破坏神 II 重制版",
+        "warcraft iii.exe" => "魔兽争霸 III",
+        "heroesofthestorm_x64.exe" => "风暴英雄",
+        "ffxiv_dx11.exe" => "最终幻想 XIV",
+        "crossfire.exe" => "穿越火线",
+        "dnf.exe" => "地下城与勇士",
+        "minecraft.windows.exe" => "Minecraft",
+        "robloxplayerbeta.exe" => "Roblox",
+        "worldoftanks.exe" => "坦克世界",
+        "worldofwarships.exe" => "战舰世界",
+        "aces.exe" => "战争雷霆",
+        "rdr2.exe" => "荒野大镖客 2",
+        "pathofexile.exe" | "pathofexile_x64.exe" => "流放之路",
+        "pathofexile2.exe" | "pathofexile2_x64.exe" => "流放之路 2",
+        "lostark.exe" => "命运方舟",
+        "dfmclient-win64-shipping.exe" => "三角洲行动",
+        "bf3.exe" => "战地 3",
+        "forzahorizon5.exe" => "极限竞速：地平线 5",
+        "haloinfinite.exe" => "光环：无限",
         _ => return None,
     })
 }

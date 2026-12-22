@@ -326,7 +326,7 @@ impl Engine {
                 .policy
                 .rules
                 .iter()
-                .any(|r| r.game_ports && !r.disabled)
+                .any(|r| (r.game_ports || r.accelerator_bypass) && !r.disabled)
     }
     #[cfg(windows)]
     pub(crate) fn games_detected(&mut self, sample: games::Report) {
@@ -355,7 +355,7 @@ impl Engine {
                         .policy
                         .rules
                         .iter()
-                        .any(|r| r.game_ports && !r.disabled))
+                        .any(|r| (r.game_ports || r.accelerator_bypass) && !r.disabled))
             {
                 let devices = if self.process_off {
                     &[][..]
@@ -526,6 +526,11 @@ impl Engine {
             }
             "state" => {
                 self.desktop = Some(Instant::now());
+            }
+            #[cfg(windows)]
+            "rescanGames" => {
+                games::request_rescan();
+                return Ok(json!(true));
             }
             "refresh" => {
                 self.refresh_needed = true;

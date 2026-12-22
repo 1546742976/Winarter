@@ -214,3 +214,93 @@ export async function gameRelayTest({
     for (const child of children.reverse()) await stop(child);
   }
 }
+
+// Isolated, local-only control. Identically named programs from different
+// installations must still take different routes to the very same authority.
+export async function coexistTest({ home, port, target, rpc, policy, t }) {
+  const peers = [];
+  async function createPeer(folder) {
+    const dir = join(home, folder);
+    mkdirSync(dir, { recursive: true });
+    const exe = join(dir, "WinarterRoutingTest.exe");
+    copyFileSync(process.execPath, exe);
+    const child = fork(fileURLToPath(import.meta.url), ["relay-test"], {
+      execPath: exe,
+      execArgv: [],
+      windowsHide: true,
+    });
+    peers.push(child);
+    await once(child, "message", { signal: AbortSignal.timeout(8000) });
+    return {
+      exe,
+      request: async (domain = "other.test") => {
+        const wait = once(child, "message", {
+          signal: AbortSignal.timeout(8000),
+        });
+        child.send({ domain, target, mixed: port });
+        const [msg] = await wait;
+        assert.ok(!msg.error, msg.error);
+        return msg.body;
+      },
+    };
+  }
+  try {
+    const selected = await createPeer("Game Booster (test)");
+    const other = await createPeer("Other software");
+    const game = await createPeer("WeGameApps/Example");
+    const probe = () =>
+      Promise.all([selected.request(), other.request(), game.request()]);
+    let state = await rpc("state");
+    assert.deepEqual(await probe(), ["PROXY", "PROXY", "PROXY"]);
+    const gameRule = {
+      id: "game-example",
+      app: game.exe,
+      domain: "",
+      action: "direct",
+      gameMode: "accelerate",
+      accelerator: selected.exe,
+      gamePorts: true,
+    };
+    const rules = [
+      ...policy.rules,
+      gameRule,
+      {
+        id: "coexist",
+        app: selected.exe,
+        domain: "",
+        action: "direct",
+        acceleratorBypass: true,
+      },
+    ];
+    state = await rpc("save", { rev: state.rev, policy: { ...policy, rules } });
+    assert.ok(state.online && state.applied && !state.processOff, state.fault);
+    assert.ok(
+      state.policy.rules.find((r) => r.id === "coexist").acceleratorBypass,
+    );
+    assert.deepEqual(await probe(), ["DIRECT", "PROXY", "DIRECT"]);
+    assert.equal(
+      await selected.request("github.com"),
+      "PROXY",
+      "explicit higher priority website is preserved",
+    );
+    state = await rpc("save", {
+      rev: state.rev,
+      policy: { ...policy, rules: [...policy.rules, gameRule] },
+    });
+    assert.ok(state.applied);
+    assert.deepEqual(await probe(), ["PROXY", "PROXY", "DIRECT"]);
+    state = await rpc("save", { rev: state.rev, policy });
+    assert.ok(state.applied);
+    assert.deepEqual(await probe(), ["PROXY", "PROXY", "PROXY"]);
+    t.diagnostic(
+      "Coexistence: same image name and same destination, game + accelerator DIRECT, other PROXY, website priority and independent removal passed",
+    );
+  } finally {
+    for (const p of peers)
+      if (p.exitCode === null && p.signalCode === null) {
+        const done = once(p, "exit");
+        p.kill();
+        await done;
+      }
+  }
+}

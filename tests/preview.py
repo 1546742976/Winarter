@@ -24,10 +24,12 @@ const connections=Array.from({length:36},(_,i)=>({id:String(i),app:apps[i%4].pat
 const rates=[7,8,6,6.5,5.1,5.7,8.4,9.1,8.2,8.9,9,10,11,9.2,7,8.1,11.3,13.4,12.3,11.1,12,10.1,8.5,10.7,11,8.9,8.2,6.9,7.2,5.8,6.6,7,9,13.3,14.5,13,14.4,11,9.3,10,8.8,7.9,5.2,6.5,6.1,9.6,7.4,7.2,7.9,9.4,8.2,11.4,14.1,15.2,12.5,11,11.1,10.6,10.7,12.8];
 const extra={platform:"windows"};
 if(location.search==="?games"){
-    const installed=(app,name,running=false)=>({app:"C:\\Games\\"+app, name,running,source:"Steam"});
-    const apex=installed("r5apex_dx12.exe","Apex 英雄",true), cs=installed("cs2.exe","Counter-Strike 2"), pubg=installed("TslGame.exe","PUBG");
+    const installed=(app,name,running=false,source="Steam")=>({app:"C:\\Games\\"+app, name,running,source});
+    const apex=installed("r5apex_dx12.exe","Apex 英雄",true), cs=installed("cs2.exe","Counter-Strike 2");
+    const league=installed("League of Legends.exe","英雄联盟",false,"WeGame");
+    const riot=installed("VALORANT-Win64-Shipping.exe","无畏契约",false,"Riot");
     const relay="C:\\Games\\GuGuai\\GuGuai.exe", uu="C:\\Games\\UU\\UU.exe";
-    extra.gameLibrary=[apex,cs,pubg];
+    extra.gameLibrary=[apex,cs,league,riot];
     extra.accelerators=[
         {name:"古怪加速器",app:relay,launcher:relay,running:true,ambiguous:false,games:[
             {...apex,links:[{network:"tcp",gamePort:50211,acceleratorPort:39015}],
@@ -35,9 +37,10 @@ if(location.search==="?games"){
         ]},
         {name:"网易 UU",app:uu,launcher:uu,running:false,ambiguous:false,games:[]}
     ];
-    extra.gameRoutes=["apex"];
+    extra.gameRoutes=[];
     rules.push({...row("apex",apex.app,"","direct"),gameMode:"accelerate",gamePorts:true},
-               {...row("cs",cs.app,"","direct"),gameMode:"direct",accelerator:uu});
+               {...row("cs",cs.app,"","direct"),gameMode:"direct",accelerator:uu},
+               {...row("relay",relay,"","direct"),acceleratorBypass:true},row("riot",riot.app,"","proxy"));
     connections.push({id:"game-flow",app:relay,gameName:apex.name,gameApp:apex.app,accelerator:"古怪加速器",network:"tcp",sourcePort:56789,destinationPort:3060,host:"",chain:["DIRECT"],download:4622000,upload:172400,rule:"SubRules"});
 }
 window.__TAURI_INTERNALS__={invoke:async(c,{req})=>{
@@ -73,7 +76,7 @@ if __name__ == '__main__':
                 tabs=[('网络概览','dashboard'),('网站管理','sites')]+tabs
             for tab, filename in tabs:
                 if filename=='games':
-                    page.set_viewport_size({'width':1280,'height':960})
+                    page.set_viewport_size({'width':1280,'height':1032})
                     page.goto(url+'/?games')
                     expect(page.get_by_text('12.8', exact=True)).to_be_visible()
                 page.locator('nav').get_by_role('button',name=tab,exact=True).click()

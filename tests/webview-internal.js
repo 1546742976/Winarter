@@ -103,9 +103,28 @@ async function test() {
   await until(() =>
     query(".mcpStatus")?.textContent.includes("4 个工具 · 已连接后台"),
   );
+  const installed = await window.__TAURI_INTERNALS__.invoke("rpc", {
+    req: { op: "mcpStatus" },
+  });
   await click("卸载 MCP 服务");
   await click("确认卸载");
   await until(() => button("安装 MCP 服务"));
+  const app = installed.command.replace(
+    /MCP\\winarter-mcp\.exe$/i,
+    "ExampleGame.exe",
+  );
+  if (!app.endsWith("ExampleGame.exe"))
+    throw Error("Unexpected test data directory");
+  await window.__TAURI_INTERNALS__.invoke("rpc", {
+    req: { op: "gameLibrary", action: "add", app },
+  });
+  await tab("游戏加速");
+  const game = () => query('button[aria-label="ExampleGame 设置"]');
+  (await until(game)).click();
+  await click("移出游戏库");
+  await click("确认移除");
+  await until(() => !game());
+  await tab("设置");
   await click("暂停记录");
   await until(() => button("继续记录"));
 }

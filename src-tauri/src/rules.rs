@@ -38,6 +38,10 @@ pub struct Rule {
     // Opt-in belongs to the game. Never store transient ports in the policy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub game_ports: bool,
+    // Explicit direct rule for one accelerator installation. Its verified
+    // running relay engines may inherit this action in the live config only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accelerator_bypass: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_mode: Option<GameMode>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -200,6 +204,14 @@ impl Policy {
             if r.game_mode == Some(GameMode::Direct) {
                 r.game_ports = false;
             }
+            if !r.domain.is_empty()
+                || r.action != Action::Direct
+                || r.game_mode.is_some()
+                || r.game_ports
+                || !r.app.contains(['\\', '/'])
+            {
+                r.accelerator_bypass = false;
+            }
             ensure!(valid_app(&r.accelerator), "加速器路径无效");
         }
         if !self.manual {
@@ -324,6 +336,7 @@ mod tests {
             exact: false,
             disabled: false,
             game_ports: false,
+            accelerator_bypass: false,
             game_mode: None,
             accelerator: String::new(),
         }

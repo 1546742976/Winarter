@@ -53,15 +53,19 @@ fn alive(library: &Library, products: &mut ProductCache) -> (Vec<Process>, Vec<P
         }
         let registered = library.client(&app);
         let exe = basename(&app);
-        let game = known
-            .get(&exe.to_lowercase())
-            .and_then(|entry| match entry {
-                Some(g) => same_process(&g.app, &app).then_some(*g),
-                None => library
-                    .games
-                    .iter()
-                    .find(|g| app.eq_ignore_ascii_case(&g.app)),
-            });
+        let by_image = known.get(&exe.to_lowercase());
+        // Regional editions can share a filename. Without a full path there
+        // is no safe way to assign a live session to either installation.
+        if matches!(by_image, Some(None)) && exe == app {
+            continue;
+        }
+        let game = by_image.and_then(|entry| match entry {
+            Some(g) => same_process(&g.app, &app).then_some(*g),
+            None => library
+                .games
+                .iter()
+                .find(|g| app.eq_ignore_ascii_case(&g.app)),
+        });
         let (list, name, full) = if let Some((path, title)) = registered {
             (&mut boosters, title.clone(), path.clone())
         } else if let Some(title) = provider(&app) {
@@ -70,6 +74,8 @@ fn alive(library: &Library, products: &mut ProductCache) -> (Vec<Process>, Vec<P
             (&mut games, installed.name.clone(), installed.app.clone())
         } else if let Some(title) = game_title(&app) {
             (&mut games, title.into(), app)
+        } else if let Some(title) = super::stores::shipping_title(&app) {
+            (&mut games, title, app)
         } else if let Some((_, title)) = library.engine(&app) {
             (&mut boosters, title.clone(), app)
         } else if let Some(title) = client_name(
@@ -329,9 +335,10 @@ fn associate(
 
 impl Scanner {
     pub fn scan(&mut self) -> Report {
-        if self
-            .refreshed
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(90))
+        if super::library::rescan_requested()
+            || self
+                .refreshed
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(90))
         {
             self.library = Library::scan();
             self.refreshed = Some(Instant::now());

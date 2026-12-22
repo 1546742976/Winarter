@@ -9,6 +9,7 @@ export type Rule = {
   exact: boolean;
   disabled: boolean;
   gamePorts?: boolean;
+  acceleratorBypass?: boolean;
   gameMode?: "direct" | "accelerate";
   accelerator?: string;
 };

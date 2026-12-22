@@ -1044,6 +1044,36 @@ dd {
 .installedClients small {
   font-size: 12px;
 }
+.gameTools select {
+  max-width: 145px;
+}
+.clientRouting {
+  max-width: 100%;
+  padding-right: 6px;
+}
+.clientRouting span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clientRouting small,
+.clientSwitch {
+  flex-shrink: 0;
+}
+button.clientSwitch {
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+button.clientSwitch[aria-pressed="true"] {
+  color: #141414;
+  background: #ededed;
+}
+.wrapPath {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
 .panel.gamePicker {
   padding: 0 18px;
   max-height: clamp(245px, 40vh, 410px);
@@ -1057,7 +1087,7 @@ dd {
   align-items: center;
   grid-template-columns:
     minmax(126px, 1.18fr) minmax(130px, 1fr) minmax(137px, 0.85fr)
-    140px;
+    172px;
   gap: 16px;
   padding: 11px 0;
 }
@@ -1136,7 +1166,7 @@ dd {
 @media (max-width: 1000px) {
   .gameRowMain {
     gap: 10px;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 152px 122px;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 148px 154px;
   }
   .gameRow select {
     padding: 4px;

@@ -79,6 +79,8 @@ def smoke(tmp):
     embedded = os.environ.get("WINARTER_EMBEDDED_TEST") == '1'
     if embedded:
         env.pop('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')
+        (home / 'data').mkdir(exist_ok=True)
+        (home / 'data/ExampleGame.exe').write_bytes(b'non-executable game catalog fixture')
     proc = subprocess.Popen([EXE], env=env, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         if embedded:
@@ -94,6 +96,8 @@ def smoke(tmp):
             assert 'private-path' not in raw
             assert policy['manual'] and policy['historyPaused'], 'WebView did not finish all steps'
             assert not (home / "data/MCP/winarter-mcp.exe").exists()
+            assert json.loads((home / "data/extra-games.json").read_text(encoding="utf8")) == []
+            assert (home / 'data/ExampleGame.exe').read_bytes() == b'non-executable game catalog fixture'
             assert [(r['domain'],r['action']) for r in policy['rules']] == [('docs.example.org','direct'),('example.org','proxy')]
             print('Embedded WebView2: IPC, website rules, drop, conflict repair and privacy passed')
             return

@@ -1,10 +1,44 @@
 use super::{game_rule, Accelerator};
 use crate::{
     http::Controller,
-    rules::{valid_app, Policy},
+    rules::{valid_app, Action, Policy, Rule},
     verge::{self, Link},
 };
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
+
+// One explicitly selected installation, never an unqualified process name
+// or a port shared by unrelated applications. Existing user rules win.
+fn engine_owner<'a>(policy: &'a Policy, device: &Accelerator) -> Option<&'a Rule> {
+    if !device.running
+        || device.launcher.is_empty()
+        || !valid_app(&device.app)
+        || device.launcher.eq_ignore_ascii_case(&device.app)
+        || game_rule(&policy.rules, &device.app).is_some()
+    {
+        return None;
+    }
+    let rule = game_rule(&policy.rules, &device.launcher)?;
+    if !rule.accelerator_bypass
+        || rule.action != Action::Direct
+        || !rule.app.eq_ignore_ascii_case(&device.launcher)
+    {
+        return None;
+    }
+    let base = device.launcher.rsplit_once(['\\', '/'])?.0;
+    let child = device.app.get(base.len()..)?;
+    if base.len() <= 3
+        || !device.app.get(..base.len())?.eq_ignore_ascii_case(base)
+        || !child.starts_with(['\\', '/'])
+        || child.split(['\\', '/']).any(|s| s == "..")
+        || !device.app.to_ascii_lowercase().ends_with(".exe")
+    {
+        return None;
+    }
+    Some(rule)
+}
 
 // Insert the relay just after the effective game rule. Keep the compiled
 // destination (including named group fallback) and existing website order.
@@ -21,6 +55,18 @@ fn expand(
     let mut ids = Vec::new();
     for (rule, line) in policy.rules.iter().filter(|r| !r.disabled).zip(stable) {
         result.push(line.clone());
+        if rule.accelerator_bypass {
+            let routes: BTreeSet<_> = devices
+                .iter()
+                .filter(|d| engine_owner(policy, d) == Some(rule))
+                .map(|d| format!("PROCESS-PATH,{},DIRECT", d.app))
+                .collect();
+            if !routes.is_empty() {
+                result.extend(routes);
+                ids.push(rule.id.clone());
+            }
+            continue;
+        }
         if !rule.game_ports || !rule.domain.is_empty() {
             continue;
         }
@@ -47,6 +93,7 @@ fn expand(
                 || !valid_app(&booster.app)
                 || booster.app.is_empty()
                 || game_rule(&policy.rules, &booster.app).is_some()
+                || engine_owner(policy, booster).is_some()
             {
                 continue;
             }
@@ -249,6 +296,56 @@ mod tests {
         p.normalize().unwrap();
         assert!(p.rules[1].accelerator.is_empty());
         assert!(p.rules[1].game_mode.is_none());
+    }
+    #[test]
+    fn coexistence_scopes_live_engines_to_the_selected_install_and_preserves_rules() {
+        let (_, mut b) = sample();
+        b.launcher = r"D:\Games (x86)\UU\UU.exe".into();
+        b.app = r"D:\Games (x86)\UU\bin\UUEngine.exe".into();
+        b.games.clear();
+        let mut p: Policy = serde_json::from_value(json!({"rules":[
+          {"id":"client","app":b.launcher,"acceleratorBypass":true,"domain":"","action":"direct"},
+          {"id":"domain","domain":"updates.test","app":"","action":"block"}
+        ]}))
+        .unwrap();
+        p.normalize().unwrap();
+        let stable = p.compile(None).unwrap().0;
+        let (lines, ids) = expand(&p, &stable, &[b.clone(), b.clone()], 7897).unwrap();
+        assert_eq!(ids, ["client"]);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[..2], stable);
+        assert_eq!(lines[2], format!("PROCESS-PATH,{},DIRECT", b.app));
+        assert!(!p.export().unwrap().contains("UUEngine"));
+        assert!(expand(&p, &stable, &[], 7897).is_none());
+        for bad in [
+            r"D:\Games (x86)\UU copy\UUEngine.exe",
+            r"D:\Games (x86)\UU\..\UUEngine.exe",
+            r"D:\Other\UUEngine.exe",
+            "UUEngine.exe",
+            &b.launcher,
+        ] {
+            let mut other = b.clone();
+            other.app = bad.into();
+            assert!(engine_owner(&p, &other).is_none());
+        }
+        b.running = false;
+        assert!(engine_owner(&p, &b).is_none());
+        b.running = true;
+        let mut own = p.rules[1].clone();
+        own.app = b.app.clone();
+        own.id = "explicit".into();
+        own.action = Action::Block;
+        p.rules.push(own);
+        p.normalize().unwrap();
+        assert!(!p.rules[2].accelerator_bypass);
+        assert!(expand(&p, &p.compile(None).unwrap().0, &[b.clone()], 0).is_none());
+        p.rules.pop();
+        p.rules[1].disabled = true;
+        assert!(engine_owner(&p, &b).is_none());
+        p.rules[1].disabled = false;
+        p.rules[1].app = "UU.exe".into();
+        p.normalize().unwrap();
+        assert!(!p.rules[1].accelerator_bypass);
     }
     #[test]
     fn opt_in_only_and_never_override_booster_rules() {

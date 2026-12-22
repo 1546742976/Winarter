@@ -264,6 +264,8 @@ pub fn desktop(req: Value, resource: PathBuf) -> Result<Value> {
         "pick" => pick(),
         #[cfg(windows)]
         "gameClient" => crate::games::client(&req),
+        #[cfg(windows)]
+        "gameLibrary" => crate::games::manage(&req),
         "exportFile" => export(),
         "mcpStatus" => mcp_install::run(Action::Status),
         "mcpInstall" => mcp_install::run(Action::Install),

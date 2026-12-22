@@ -95,6 +95,12 @@ export function GameRow({
     selected && attached && eq(clientPath(selected), clientPath(attached));
   const tag = rule?.gameMode;
   const labelLive = attached?.name;
+  const editGame = () =>
+    edit(
+      rule && eq(rule.app, game.app)
+        ? rule
+        : gamePlan(game, state.policy.rules, "direct", preferred),
+    );
   const status = multiple
     ? "检测到多个加速器连接"
     : attached && tag === "direct"
@@ -111,9 +117,11 @@ export function GameRow({
             ? state.applied && !state.processOff
               ? "直连规则已加载"
               : "直连规则已保存"
-            : game.running
-              ? "运行中"
-              : game.source;
+            : rule
+              ? "规则 · " + label(rule)
+              : game.running
+                ? "运行中"
+                : "未设置";
   const open = async (device: Accelerator, kind: Kind | "open") => {
     if (!device.launcher) {
       tell(
@@ -254,7 +262,9 @@ export function GameRow({
           {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
           <span>
             <b>{game.name}</b>
-            <small title={game.app}>{base(game.app)}</small>
+            <small title={game.app}>
+              {game.source} · {base(game.app)}
+            </small>
           </span>
         </button>
         <span className="libraryStatus" title={status}>
@@ -301,6 +311,13 @@ export function GameRow({
           >
             加速
           </button>
+          <button
+            title="编辑游戏规则"
+            aria-label={game.name + " 编辑规则"}
+            onClick={editGame}
+          >
+            <SlidersHorizontal size={15} />
+          </button>
         </div>
       </div>
       {expanded && (
@@ -309,18 +326,32 @@ export function GameRow({
             <small className="cut" title={game.app}>
               {game.source} · {game.app}
             </small>
-            <button
-              className="link"
-              onClick={() =>
-                edit(
-                  rule ||
-                    gamePlan(game, state.policy.rules, "direct", preferred),
-                )
-              }
-            >
+            <button className="link" onClick={editGame}>
               <SlidersHorizontal size={14} />
               编辑规则
             </button>
+            {game.source === "手动添加" && (
+              <button
+                className="link"
+                onClick={() =>
+                  confirm(
+                    "从游戏库移除？",
+                    "只移除手动添加的记录。游戏文件和分流规则会保留，仍在运行或设置了游戏线路的项目仍可显示。",
+                    "确认移除",
+                    () =>
+                      run(async () => {
+                        await rpc("gameLibrary", {
+                          action: "remove",
+                          app: game.app,
+                        });
+                        tell("已移除手动记录");
+                      }),
+                  )
+                }
+              >
+                移出游戏库
+              </button>
+            )}
             {selected?.launcher && (
               <button
                 className="link"

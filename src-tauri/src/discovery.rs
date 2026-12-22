@@ -109,6 +109,13 @@ fn online_pids() -> HashSet<u32> {
 }
 #[cfg(windows)]
 pub(crate) fn installed() -> HashMap<String, App> {
+    installed_with(|_, _, _| {})
+}
+
+#[cfg(windows)]
+pub(crate) fn installed_with(
+    mut on_product: impl FnMut(&str, Option<&str>, Option<&str>),
+) -> HashMap<String, App> {
     use winreg::{enums::*, RegKey};
     let mut result = HashMap::new();
     // Some uninstall records have a product directory and date but only
@@ -155,6 +162,15 @@ pub(crate) fn installed() -> HashMap<String, App> {
                         .get_value::<String, _>("DisplayName")
                         .ok()
                         .filter(|name| !name.trim().is_empty());
+                    // Some game launchers register only the uninstall program.
+                    // Consumers may use its directory, never execute the string.
+                    if let Some(title) = name.as_deref().filter(|_| key == "DisplayIcon") {
+                        let uninstall = location
+                            .is_none()
+                            .then(|| entry.get_value::<String, _>("UninstallString").ok())
+                            .flatten();
+                        on_product(title, location.as_deref(), uninstall.as_deref());
+                    }
                     let raw = entry.get_value::<String, _>(key).unwrap_or_default();
                     let icon = raw
                         .split_once(",")

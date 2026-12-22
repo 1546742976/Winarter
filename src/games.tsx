@@ -1,16 +1,20 @@
+import { useState } from "react";
+import { rpc } from "./api";
 import {
   ArrowRight,
   ChevronRight,
   Gamepad2,
   Network,
   Route,
-  Radio,
   Cable,
+  Plus,
+  RefreshCw,
 } from "lucide-react";
 import { useApp } from "./store";
 import {
   appRule,
   base,
+  eq,
   fresh,
   label,
   size,
@@ -87,6 +91,12 @@ function GameCard({
     (x) => x.disabled && !x.domain && sameApp(x.app, g.app),
   );
   const acceleratorRule = appRule(rules, d.app);
+  const clientRule = appRule(rules, clientPath(d));
+  const coexist =
+    acceleratorRule?.acceleratorBypass ||
+    (!acceleratorRule &&
+      clientRule?.acceleratorBypass &&
+      state.gameRoutes?.includes(clientRule.id));
   const forwarded = gameTraffic(state.connections, d, g);
   const wrongClient =
     !!r?.accelerator &&
@@ -104,28 +114,33 @@ function GameCard({
     !ambiguous &&
     !wrongClient &&
     !acceleratorRule &&
+    !coexist &&
     r?.gameMode !== "direct";
-  const status = loaded
-    ? "已加载到 Clash"
-    : acceleratorRule
-      ? "加速器有独立规则，保留原设置"
-      : r?.gameMode === "direct"
-        ? "仍在转接，请在加速器停止本游戏"
-        : wrongClient
-          ? "当前转接与所选加速器不一致"
-          : ambiguous
-            ? "归属不唯一，已暂停同步"
-            : !g.ports.length
-              ? "仅确认本地转接"
-              : !r
-                ? "尚未设置游戏规则"
-                : !r.gamePorts
-                  ? "仅统计端口"
-                  : state.processOff
-                    ? "请启用 Clash 进程匹配"
-                    : !state.applied
-                      ? "等待接入规则模式"
-                      : "等待端口同步";
+  const status = coexist
+    ? state.applied && !state.processOff
+      ? "Clash 共存 · 加速器直连"
+      : "共存已保存，等待 Clash 进程匹配"
+    : loaded
+      ? "已加载到 Clash"
+      : acceleratorRule
+        ? "加速器有独立规则，保留原设置"
+        : r?.gameMode === "direct"
+          ? "仍在转接，请在加速器停止本游戏"
+          : wrongClient
+            ? "当前转接与所选加速器不一致"
+            : ambiguous
+              ? "归属不唯一，已暂停同步"
+              : !g.ports.length
+                ? "仅确认本地转接"
+                : !r
+                  ? "尚未设置游戏规则"
+                  : !r.gamePorts
+                    ? "仅统计端口"
+                    : state.processOff
+                      ? "请启用 Clash 进程匹配"
+                      : !state.applied
+                        ? "等待接入规则模式"
+                        : "等待端口同步";
   const ports = g.ports
     .map((p) => p.network.toUpperCase() + " " + p.port)
     .join("、");
@@ -262,7 +277,7 @@ function GameCard({
           >
             {r ? "编辑游戏规则" : "设置游戏规则"}
           </button>
-          {r && (canFollow || r.gamePorts) && (
+          {r && !coexist && (canFollow || r.gamePorts) && (
             <button aria-pressed={!!r.gamePorts} onClick={setFollow}>
               {r.gamePorts ? "关闭端口跟随" : "端口跟随游戏规则"}
             </button>
@@ -273,29 +288,150 @@ function GameCard({
   );
 }
 
+function ClientRouting({ client }: { client: Accelerator }) {
+  const { state, edit, confirm, save } = useApp();
+  const path = clientPath(client);
+  const rules = state.policy.rules;
+  const current = appRule(rules, path);
+  const managed = rules.find(
+    (r) => r.acceleratorBypass && !r.domain && eq(r.app, path),
+  );
+  const on = !!managed && current === managed;
+  const canSelect = /^[a-z]:[\\/]/i.test(path);
+  const effective = on && state.applied && !state.processOff;
+  const hasEngines = effective && state.gameRoutes?.includes(managed.id);
+  const conflict = !!current && !on;
+  function toggle() {
+    if (current && conflict) return edit(current);
+    const next = managed
+      ? { ...managed, disabled: false }
+      : {
+          ...fresh("", path),
+          action: "direct" as const,
+          acceleratorBypass: true,
+        };
+    const keep = rules.filter((r) => r.id !== next.id);
+    confirm(
+      (on ? "关闭" : "开启") + client.name + "的 Clash 共存？",
+      <>
+        <p>
+          {on
+            ? "移除本次共存的直连规则，保留游戏设置和其他应用的规则。"
+            : "该加速器和确认属于它的转接进程将使用直连，包含登录和更新流量。游戏请单独选择「加速」，其他应用仍按原规则分流。"}
+        </p>
+        <p className="wrapPath">{path}</p>
+        <p>
+          会保留高优先级网站规则和已有进程规则。保存时会重载
+          Clash，建议在对局结束后操作。
+        </p>
+      </>,
+      on ? "关闭共存" : "开启共存",
+      () =>
+        save({
+          ...state.policy,
+          rules: on
+            ? keep
+            : managed
+              ? rules.map((r) => (r.id === next.id ? next : r))
+              : [...rules, next],
+        }),
+    );
+  }
+  return (
+    <div className="chip clientRouting" title={path}>
+      <i className={client.running ? "active" : ""} />
+      <span>{client.name}</span>
+      <small>{client.running ? "运行中" : "已安装"}</small>
+      <button
+        className="clientSwitch"
+        disabled={!canSelect}
+        aria-label={client.name + " Clash 共存"}
+        aria-pressed={on}
+        title={
+          !canSelect
+            ? "未获取加速器完整路径"
+            : conflict
+              ? "已有独立规则，点击查看"
+              : on
+                ? "关闭共存"
+                : "让加速器直连，保留其他代理规则"
+        }
+        onClick={toggle}
+      >
+        {conflict
+          ? "已有" + label(current)
+          : on
+            ? effective
+              ? hasEngines
+                ? "共存 · 含转接"
+                : "共存已开启"
+              : "共存已保存"
+            : "Clash 共存"}
+      </button>
+    </div>
+  );
+}
+
 export function Games() {
-  const { state, query, navigate } = useApp();
+  const { state, query, navigate, run, tell } = useApp();
+  const [source, setSource] = useState("");
   const all = state.accelerators || [];
   const clients = choices(all);
   const q = query.trim().toLowerCase();
-  const library = gameLibrary(state).filter(
+  const games = gameLibrary(state);
+  const sources = Array.from(new Set(games.map((g) => g.source))).sort((a, b) =>
+    a.localeCompare(b, "zh-CN"),
+  );
+  const selected = sources.includes(source) ? source : "";
+  const library = games.filter(
     (game) =>
-      !q ||
-      [game.name, game.app, game.source].join(" ").toLowerCase().includes(q) ||
-      all.some((d) =>
-        d.games.some(
-          (g) => sameApp(g.app, game.app) && gameText(d, g).includes(q),
-        ),
-      ) ||
-      clients.some((d) => gameText(d).includes(q)),
+      (!selected || game.source === selected) &&
+      (!q ||
+        [game.name, game.app, game.source]
+          .join(" ")
+          .toLowerCase()
+          .includes(q) ||
+        all.some((d) =>
+          d.games.some(
+            (g) => sameApp(g.app, game.app) && gameText(d, g).includes(q),
+          ),
+        ) ||
+        clients.some((d) => gameText(d).includes(q))),
   );
   const list = all
     .map((d) => ({
       ...d,
-      games: d.games.filter((g) => gameText(d, g).includes(q)),
+      games: d.games.filter(
+        (g) =>
+          (!selected || library.some((x) => sameApp(x.app, g.app))) &&
+          gameText(d, g).includes(q),
+      ),
     }))
     .filter((d) => gameText(d).includes(q) || d.games.length);
   const count = all.reduce((n, d) => n + d.games.length, 0);
+  function updateLibrary(add: boolean) {
+    run(async () => {
+      const app = add ? await rpc<string | null>("pick") : null;
+      if (add && !app) return;
+      if (
+        app &&
+        games.some(
+          (g) => eq(g.app, app) && !["运行进程", "已设置"].includes(g.source),
+        )
+      ) {
+        setSource("");
+        navigate("游戏加速", app);
+        tell("已在游戏库中");
+        return;
+      }
+      await rpc("gameLibrary", { action: add ? "add" : "refresh", app });
+      setSource("");
+      if (add) navigate("游戏加速");
+      tell(
+        add ? "已加入游戏库，原分流规则已保留" : "正在重新扫描本机游戏和加速器",
+      );
+    });
+  }
   return (
     <div className="games">
       <div className="heading">
@@ -303,10 +439,33 @@ export function Games() {
         <small>
           {library.length} 款游戏 · {clients.length} 款加速器 · {count} 个转接
         </small>
-        <span className="push flex muted">
-          <Radio size={16} />
-          自动检测
-        </span>
+        {state.platform === "windows" && (
+          <div className="push flex gameTools">
+            <select
+              value={selected}
+              aria-label="游戏来源"
+              onChange={(e) => setSource(e.target.value)}
+            >
+              <option value="">全部来源</option>
+              {sources.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+            <button
+              title="重新扫描游戏和加速器"
+              aria-label="重新扫描游戏"
+              onClick={() => updateLibrary(false)}
+            >
+              <RefreshCw size={16} />
+            </button>
+            <button className="primary" onClick={() => updateLibrary(true)}>
+              <Plus size={16} />
+              添加游戏
+            </button>
+          </div>
+        )}
       </div>
       {state.gameError && (
         <div className="note" role="status">
@@ -316,11 +475,7 @@ export function Games() {
       {clients.length > 0 && (
         <div className="flex wrap installedClients">
           {clients.map((d) => (
-            <div className="chip" title={clientPath(d)} key={clientPath(d)}>
-              <i className={d.running ? "active" : ""} />
-              {d.name}
-              <small>{d.running ? "运行中" : "已安装"}</small>
-            </div>
+            <ClientRouting key={clientPath(d)} client={d} />
           ))}
         </div>
       )}
@@ -339,7 +494,8 @@ export function Games() {
       )}
       {!!library.length && (
         <p className="muted gameExplain">
-          按钮显示你的选择，检测状态显示实际转接。展开游戏可绑定加速器的启停快捷方式。
+          选择「加速」让游戏在 Clash 中直连，再由加速器接管。开启「Clash
+          共存」可让加速器本身也走直连。检测状态显示实际转接。
         </p>
       )}
       {!library.length && (
@@ -349,7 +505,7 @@ export function Games() {
           <p>
             {q
               ? "可以搜索游戏名、进程、加速器或端口号。"
-              : "自动识别 Steam、Epic 游戏库及运行中的游戏，启动游戏后会持续检测加速端口。"}
+              : "自动识别 WeGame、Riot、Steam、Epic 等游戏库和运行中的游戏。也可以点「添加游戏」选择游戏主程序。"}
           </p>
           {q && <button onClick={() => navigate("游戏加速")}>清除搜索</button>}
         </section>

@@ -29,10 +29,27 @@ def test(home):
     flows = []
     accelerators = []
     library = []
+    manually_added = r'C:\Local\ManualRPG.exe'
+    catalog_ops = []
     launches = []
     bindings = set()
     helpers = []
     def rpc(obj):
+        if obj['op']=='pick':
+            return manually_added
+        if obj['op']=='gameLibrary':
+            action=obj['action']
+            catalog_ops.append(action)
+            if action=='refresh':
+                return True
+            assert obj['app']==manually_added
+            if action=='add':
+                library.append(dict(app=manually_added,name='ManualRPG',source='手动添加',running=False))
+            elif action=='remove':
+                library[:]=[item for item in library if item['app']!=manually_added]
+            else:
+                raise AssertionError(action)
+            return True
         if obj['op']=='gameClient':
             # Never open an actual accelerator while running UI tests.
             selected=(obj['game'],obj['client'])
@@ -321,6 +338,59 @@ def test(home):
             assert saved[client]['gameMode']=='direct' and not saved[client].get('gamePorts')
             button('Counter-Strike 2 设置').click()
             shot('game-modes')
+            # The two editions have exactly the same display name and binary name.
+            regional = [r'C:\WeGameApps\CN\VALORANT-Win64-Shipping.exe',
+                        r'C:\Riot Games\Global\VALORANT-Win64-Shipping.exe']
+            for app,source in zip(regional,['WeGame','Riot']):
+                library.append(dict(app=app,name='无畏契约',source=source,running=False))
+            button('重新扫描游戏').click()
+            expect(page.locator('.gameRow')).to_have_count(4)
+            sources=page.get_by_label('游戏来源',exact=True)
+            sources.select_option('WeGame')
+            expect(page.locator('.gameRow')).to_have_count(1)
+            expect(page.locator('.gameRow')).to_contain_text('WeGame')
+            button('无畏契约直连').click()
+            expect(button('无畏契约直连')).to_have_attribute('aria-pressed','true')
+            sources.select_option('Riot')
+            expect(button('无畏契约直连')).to_have_attribute('aria-pressed','false')
+            button('无畏契约 编辑规则').click()
+            expect(dialog.locator('input[list=appPaths]')).to_have_value(regional[1])
+            dialog.get_by_label('分流策略').select_option('proxy')
+            dialog.get_by_role('button',name='保存到本地').click()
+            expect(dialog).to_have_count(0)
+            sources.select_option('')
+            before=rpc({'op':'state'})['policy']['rules']
+            assert {r['app']:r['action'] for r in before if r['app'] in regional}==dict(zip(regional,['direct','proxy']))
+            switch=button('古怪加速器 Clash 共存')
+            switch.click()
+            expect(dialog).to_contain_text(booster)
+            dialog.get_by_role('button',name='关闭',exact=True).click()
+            assert rpc({'op':'state'})['policy']['rules']==before
+            switch.click()
+            button('开启共存').click()
+            expect(switch).to_have_attribute('aria-pressed','true')
+            expect(switch).to_contain_text('共存已保存')
+            expect(button('网易 UU Clash 共存')).to_have_attribute('aria-pressed','false')
+            changes=[r for r in rpc({'op':'state'})['policy']['rules'] if r not in before]
+            assert len(changes)==1 and changes[0]['app']==booster and changes[0]['action']=='direct'
+            assert changes[0]['acceleratorBypass']
+            shot('game-coexist')
+            switch.click()
+            button('关闭共存').click()
+            expect(switch).to_have_attribute('aria-pressed','false')
+            assert rpc({'op':'state'})['policy']['rules']==before
+            button('添加游戏').click()
+            expect(button('ManualRPG 设置')).to_be_visible()
+            button('添加游戏').click()
+            expect(page.locator('.gameRow')).to_have_count(1)
+            button('清空搜索').click()
+            button('ManualRPG 设置').click()
+            button('移出游戏库').click()
+            button('确认移除').click()
+            expect(button('ManualRPG 设置')).to_have_count(0)
+            assert catalog_ops==['refresh','add','remove']
+            assert rpc({'op':'state'})['policy']['rules']==before and len(launches)==2
+            print('Non-Steam editions, source filter, independent routing, coexistence toggle and manual library passed')
             button('应用详情').click()
             expect(page.locator('.gameHint')).to_contain_text('古怪加速器')
             print('Game library, auto selection, client switching, shortcuts, flow filter and port ownership passed')

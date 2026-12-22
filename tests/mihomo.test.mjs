@@ -410,6 +410,11 @@ test(
         state = await rpc("save", { rev: state.rev, policy });
         state = await rpc("link", { rev: state.rev });
         assert.ok(state.applied, state.fault);
+        if (process.platform === "win32") {
+          const { coexistTest } = await import("./game-relay.mjs");
+          await coexistTest({ home, port, target, rpc, policy, t });
+          state = await rpc("state");
+        }
         if (
           process.platform === "win32" &&
           process.env.GITHUB_ACTIONS === "true"

@@ -74,7 +74,21 @@ if ((Test-Path -LiteralPath $connector) -or (Test-Path -LiteralPath $receipt)) {
 Remove-TestApp
 Write-Host 'Fresh install skipped MCP. Explicit install, handshake, removal and opt-out passed.'
 
-# Start from the last released installer with an opted-in connector and Guard.
+# Check a connector installed through the actual opt-in flow in 0.1.5.
+$optIn = Join-Path $env:RUNNER_TEMP 'winarter-0.1.5-setup.exe'
+Invoke-WebRequest -Uri 'https://github.com/1546742976/Winarter/releases/download/v0.1.5/Winarter-0.1.5-windows-x64.exe' -OutFile $optIn -MaximumRetryCount 3
+if ((Get-FileHash -LiteralPath $optIn).Hash -ne '5467C6033B7D41560E73A7C3436B02680C37218288208CE456ED0C313E24ACA4') { throw 'Unexpected 0.1.5 installer' }
+Invoke-TestInstaller $optIn @('/S', "/D=$folder")
+if ((Test-Path -LiteralPath $connector) -or (Test-Path -LiteralPath $receipt)) { throw 'Unexpected existing MCP component' }
+Invoke-TestInstaller $source @('--install-mcp')
+if ((Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).version -ne '0.1.5') { throw 'Missing opt-in receipt' }
+Invoke-TestInstaller $installer.FullName @('/S', '/UPDATE', "/D=$folder")
+Test-McpImage (Get-FileHash -LiteralPath $source).Hash
+if (Get-Service WinarterGuard -ErrorAction SilentlyContinue) { throw 'Upgrade installed an unrequested Guard' }
+Remove-TestApp
+Write-Host 'NSIS preserved the 0.1.5 opt-in, updated the connector and left Guard uninstalled.'
+
+# Also cover the manually migrated 0.1.4 connector with a live session and Guard.
 $legacy = Join-Path $env:RUNNER_TEMP 'winarter-0.1.4-setup.exe'
 Invoke-WebRequest -Uri 'https://github.com/1546742976/Winarter/releases/download/v0.1.4/Winarter-0.1.4-windows-x64.exe' -OutFile $legacy -MaximumRetryCount 3
 if ((Get-FileHash -LiteralPath $legacy).Hash -ne '96D4801A99BCE5E1A3B86C8C9021821A9AA67238A5627FD72509AD0AEC46BD52') { throw 'Unexpected legacy installer' }

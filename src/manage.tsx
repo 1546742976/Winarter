@@ -576,6 +576,11 @@ export function Editor({ initial }: { initial: Rule }) {
             domain: site ? r.domain : "",
             exact: site && r.exact,
             gamePorts: !site && r.app === initial.app && !!r.gamePorts,
+            acceleratorBypass:
+              !site &&
+              r.app === initial.app &&
+              r.action === "direct" &&
+              !!r.acceleratorBypass,
             gameMode:
               !site && r.app === initial.app && r.action === "direct"
                 ? r.gameMode

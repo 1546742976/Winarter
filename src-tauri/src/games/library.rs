@@ -1,13 +1,83 @@
 //! Catalog local game libraries without crawling drives or launching clients.
 use super::{game_title, provider, same_process, LibraryGame};
-use crate::{discovery, rules::basename};
+use crate::{broker, discovery, rules::basename, storage};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 use winreg::{enums::*, RegKey};
+
+const CUSTOM: &str = "extra-games.json";
+static RESCAN: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn rescan_requested() -> bool {
+    RESCAN.swap(false, Ordering::Relaxed)
+}
+
+pub(crate) fn request_rescan() {
+    RESCAN.store(true, Ordering::Relaxed);
+}
+
+fn custom_title(app: &str) -> Option<&str> {
+    let file = Path::new(app);
+    let exe = basename(app).to_ascii_lowercase();
+    if !exe.ends_with(".exe")
+        || super::stores::is_helper(&exe)
+        || !crate::rules::valid_app(app)
+        || !super::stores::local_folder(file.parent()?)
+        || !local(file)
+        || !file.is_file()
+    {
+        return None;
+    }
+    #[cfg(debug_assertions)]
+    if let Some(root) = std::env::var_os("WINARTER_TEST_ROOT") {
+        if !file.starts_with(root) {
+            return None;
+        }
+    }
+    if let Some(title) = game_title(app) {
+        return Some(title);
+    }
+    file.file_stem()?
+        .to_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 240)
+}
+
+// The catalog is independent of routing policy. Adding or removing an entry
+// never starts a program and never edits the user's proxy configuration.
+pub(crate) fn manage(req: &Value) -> Result<Value> {
+    let action = req["action"].as_str().unwrap_or("");
+    if action != "refresh" {
+        let path = req["app"]
+            .as_str()
+            .context("请选择游戏主程序")?
+            .replace('/', r"\");
+        let _lock = broker::single("game-library.lock")?;
+        let mut games: Vec<String> = storage::load(CUSTOM)?;
+        match action {
+            "add" => {
+                ensure!(
+                    custom_title(&path).is_some(),
+                    "请选择本机游戏主程序，跳过启动器、安装程序和辅助组件"
+                );
+                if !games.iter().any(|s| s.eq_ignore_ascii_case(&path)) {
+                    ensure!(games.len() < 512, "手动添加的游戏过多");
+                    games.push(path);
+                }
+            }
+            "remove" => games.retain(|s| !s.eq_ignore_ascii_case(&path)),
+            _ => anyhow::bail!("未知的游戏库操作"),
+        }
+        storage::save(CUSTOM, &games)?;
+    }
+    broker::call(&json!({"op":"rescanGames"}))
+}
 
 #[derive(Default)]
 pub(super) struct Library {
@@ -25,7 +95,7 @@ pub(super) fn local(path: &Path) -> bool {
             .is_ok_and(|m| m.file_attributes() & 0x400 == 0)
 }
 
-fn read(path: &Path) -> Option<String> {
+pub(super) fn read(path: &Path) -> Option<String> {
     if !local(path) {
         return None;
     }
@@ -188,7 +258,7 @@ fn stem(s: &str) -> String {
 }
 
 // Prefer verified executables. A launcher or anti-cheat stub is not the game.
-fn steam_binary(dir: &Path, name: &str, folder: &str) -> Option<PathBuf> {
+pub(super) fn game_binary(dir: &Path, name: &str, folder: &str) -> Option<PathBuf> {
     if !local(dir) {
         return None;
     }
@@ -196,6 +266,7 @@ fn steam_binary(dir: &Path, name: &str, folder: &str) -> Option<PathBuf> {
     let mut exact = None;
     let mut candidates = Vec::new();
     let mut shipping = HashSet::new();
+    let mut unity = HashSet::new();
     let mut folders: Vec<PathBuf> = [
         "",
         "game/bin/win64",
@@ -208,6 +279,13 @@ fn steam_binary(dir: &Path, name: &str, folder: &str) -> Option<PathBuf> {
         "Win64",
         "x64",
         "retail",
+        "_retail_",
+        "_classic_",
+        "live",
+        "live/ShooterGame/Binaries/Win64",
+        "Content",
+        "Content/Binaries/Win64",
+        "bin64",
     ]
     .iter()
     .map(|sub| dir.join(sub))
@@ -227,7 +305,11 @@ fn steam_binary(dir: &Path, name: &str, folder: &str) -> Option<PathBuf> {
         }
     }
     for base in folders {
-        if !local(&base) {
+        let mut current = dir.to_path_buf();
+        if !base.strip_prefix(dir).ok()?.components().all(|part| {
+            current.push(part);
+            local(&current)
+        }) {
             continue;
         }
         let Ok(files) = fs::read_dir(&base) else {
@@ -241,26 +323,11 @@ fn steam_binary(dir: &Path, name: &str, folder: &str) -> Option<PathBuf> {
                 continue;
             }
             let lower = exe.to_ascii_lowercase();
-            if [
-                "launch",
-                "anticheat",
-                "battleye",
-                "unins",
-                "setup",
-                "helper",
-                "easyanticheat",
-                "crash",
-                "vconsole",
-                "redist",
-                "config",
-                "reporter",
-                "repair",
-                "cheat",
-                "updater",
-                "server",
-            ]
-            .iter()
-            .any(|s| lower.contains(s))
+            if super::stores::is_helper(&lower)
+                || ["launch", "config", "server"]
+                    .iter()
+                    .any(|s| lower.contains(s))
+                || !local(&f.path())
             {
                 continue;
             }
@@ -268,15 +335,26 @@ fn steam_binary(dir: &Path, name: &str, folder: &str) -> Option<PathBuf> {
                 candidates.push(f.path());
             } else if lower.ends_with("-win64-shipping.exe") {
                 shipping.insert(f.path());
+            } else if super::stores::unity_game(&f.path()) {
+                unity.insert(f.path());
             } else if fallback.contains(&stem(&exe[..exe.len() - 4])) {
                 exact = Some(f.path())
             }
         }
     }
-    candidates.sort_by_key(|p| (!p.ends_with("r5apex_dx12.exe"), p.clone()));
+    candidates.sort_by_key(|p| {
+        let lower = p.to_string_lossy().to_ascii_lowercase();
+        (
+            !lower.ends_with("-win64-shipping.exe"),
+            !lower.ends_with("r5apex_dx12.exe"),
+            p.clone(),
+        )
+    });
     candidates.into_iter().next().or_else(|| {
         if shipping.len() == 1 {
             shipping.into_iter().next()
+        } else if unity.len() == 1 {
+            unity.into_iter().next()
         } else {
             exact
         }
@@ -286,10 +364,22 @@ fn steam_binary(dir: &Path, name: &str, folder: &str) -> Option<PathBuf> {
 impl Library {
     pub fn scan() -> Self {
         let mut lib = Self::default();
+        if let Ok(custom) = storage::load::<Vec<String>>(CUSTOM) {
+            for app in custom.into_iter().take(512) {
+                if let Some(name) = custom_title(&app) {
+                    lib.add_game(Path::new(&app), name, "手动添加");
+                }
+            }
+        }
         if cfg!(debug_assertions) && std::env::var_os("WINARTER_TEST_ROOT").is_some() {
             return lib;
         }
-        for a in discovery::installed().into_values() {
+        let mut stores = super::stores::Stores::default();
+        let installed = discovery::installed_with(|name, root, uninstall| {
+            stores.registered(name, root, uninstall);
+        });
+        stores.scan(&mut lib);
+        for a in installed.into_values() {
             if let Some(name) = launcher_name(&a.path, &a.name) {
                 lib.clients.push((a.path, name))
             } else if let Some(name) = game_title(&a.path) {
@@ -321,7 +411,7 @@ impl Library {
         lib.games.sort_by_key(|g| g.name.to_lowercase());
         lib
     }
-    fn add_game(&mut self, path: &Path, name: &str, source: &str) {
+    pub(super) fn add_game(&mut self, path: &Path, name: &str, source: &str) {
         if name.trim().is_empty()
             || name.len() > 240
             || name.chars().any(char::is_control)
@@ -387,7 +477,7 @@ impl Library {
                 if !local(&dir) {
                     continue;
                 }
-                if let Some(path) = steam_binary(&dir, name, folder) {
+                if let Some(path) = game_binary(&dir, name, folder) {
                     let app = path.to_string_lossy();
                     self.add_game(&path, game_title(&app).unwrap_or(name), "Steam");
                 }
@@ -431,7 +521,7 @@ impl Library {
             let p = Path::new(root).join(rel);
             let name = game_title(rel).unwrap_or(name);
             if rel.to_lowercase().contains("launcher") || rel.to_lowercase().contains("anticheat") {
-                if let Some(path) = steam_binary(Path::new(root), name, "") {
+                if let Some(path) = game_binary(Path::new(root), name, "") {
                     self.add_game(&path, name, "Epic")
                 }
             } else {
@@ -490,6 +580,31 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_entries_need_a_real_game_file_and_skip_launchers_and_helpers() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in [
+            "Quest.exe",
+            "DemoLauncher.exe",
+            "NovaSetup.exe",
+            "unins000.exe",
+            "GuardService.exe",
+            "UU.exe",
+            "foo.cmd",
+            "Ghost.exe",
+        ] {
+            let path = dir.path().join(file);
+            if file != "Ghost.exe" {
+                fs::write(&path, []).unwrap();
+            }
+            assert_eq!(
+                custom_title(path.to_str().unwrap()),
+                (file == "Quest.exe").then_some("Quest"),
+                "{file}"
+            );
+        }
+    }
 
     #[test]
     fn detects_new_products_and_skips_installers_and_unrelated_acceleration() {

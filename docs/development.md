@@ -45,7 +45,9 @@ Windows 运行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --exampl
 - 本地 TCP 要有[两端的进程、地址和端口](https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ns-tcpmib-mib_tcprow_owner_pid)，且加速器一端处于监听状态。[UDP 表](https://learn.microsoft.com/en-us/windows/win32/api/udpmib/ns-udpmib-mib_udprow_owner_pid)只提供本地端点归属，另需内核提供同地址族的回环连接和游戏进程。来源不唯一时跳过。
 - 添加客户端时先复用通用进程、安装信息和连接识别。需要同步外部节点端口的客户端还须有对应会话证据，不能把进程所有连接都分给游戏。临时规则使用 [Mihomo 逻辑规则](https://wiki.metacubex.one/config/rules/)，会话切换时核对订阅和首条规则，持久化脚本保留原状。
 - 仅桌面允许绑定或打开加速器。用 [IShellLinkW](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ishelllinkw) 读取快捷方式，校验目标和参数摘要后才通过 [ShellExecuteW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecutew) 打开已安装主程序。浏览器与 MCP 不提供此入口。
-- `tests/desktop_smoke.py` 对接隔离的 Rust 后台，模拟游戏库、客户端响应和连接数据。`tests/game-relay.mjs` 只在 GitHub Windows 验收机运行，通过两组独立测试进程和真实 Mihomo 验证转接、优先级、端口更换和退出恢复。第三方客户端的真实操作仍须单独核对。
+- 游戏库用完整路径区分同名程序。若系统只给文件名且有多份安装，跳过该进程。Windows 的 `games/stores.rs` 从安装记录、固定磁盘上特定目录及 Riot 元数据收集候选，只读取文件。`extra-games.json` 记录明确选择的主程序，桌面通过 `gameLibrary` 更新，通知后台在下一轮重新扫描。
+- 「Clash 共存」对应带有 `acceleratorBypass` 标记的精确路径直连规则。转接引擎必须处于运行中、可关联到该客户端、位于同一安装目录下且没有独立应用规则。后台只向当前内核追加临时路径规则，保留网站优先级，不写入共享端口规则。撤销开关保留其他应用和游戏的设置。
+- `tests/desktop_smoke.py` 对接隔离的 Rust 后台，模拟游戏库、客户端响应和连接数据。Windows 的 `tests/game-relay.mjs` 用两个同名进程访问同一目标，验证选定路径直连、其他路径代理、网站优先和关闭后恢复。完整转接和端口更换测试在 GitHub Windows 验收机运行。第三方客户端的真实操作仍须单独核对。
 
 ## 可选 MCP 组件
 
