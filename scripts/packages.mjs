@@ -3,7 +3,6 @@ import {
   readdirSync,
   statSync,
   copyFileSync,
-  writeFileSync,
   mkdirSync,
   mkdtempSync,
   rmdirSync,
@@ -171,15 +170,15 @@ if (cmd === "version") {
         if (ext === "deb") {
           execFileSync("dpkg-deb", ["--extract", input, dir]);
         } else {
-          const maxBuffer = 256 * 1024 * 1024;
-          const archive = execFileSync("rpm2cpio", [input], { maxBuffer });
-          const program = execFileSync(
-            "cpio",
-            ["-i", "--quiet", "--to-stdout", "*/bin/winarter"],
-            { input: archive, maxBuffer },
-          );
-          mkdirSync(join(dir, "usr/bin"), { recursive: true });
-          writeFileSync(exe, program, { mode: 0o700 });
+          // libarchive reads the CPIO payload directly and preserves its
+          // executable permission without buffering the entire RPM in Node.
+          execFileSync("bsdtar", [
+            "-xf",
+            input,
+            "-C",
+            dir,
+            "./usr/bin/winarter",
+          ]);
         }
         execFileSync(process.execPath, ["scripts/native-check.mjs", exe], {
           stdio: "inherit",
