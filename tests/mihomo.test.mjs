@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createServer, request } from "node:http";
-import { createConnection, createServer as createStreamServer } from "node:net";
+import { createServer as createStreamServer } from "node:net";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
@@ -31,6 +31,10 @@ const cli = resolve(
   process.env.WINARTER_CLI ||
     "src-tauri/target/debug/examples/winarter-rules" +
       (process.platform === "win32" ? ".exe" : ""),
+);
+const desktop = resolve(
+  "src-tauri/target/debug/winarter" +
+    (process.platform === "win32" ? ".exe" : ""),
 );
 const host = "127.0.0.1";
 async function listen(s) {
@@ -66,18 +70,6 @@ async function mixedPort() {
   }
   throw Error("Could not allocate loopback proxy port");
 }
-function listening(port) {
-  return new Promise((resolve) => {
-    const socket = createConnection({ host, port });
-    const done = (ok) => {
-      socket.destroy();
-      resolve(ok);
-    };
-    socket.setTimeout(350, () => done(false));
-    socket.once("error", () => done(false));
-    socket.once("connect", () => done(true));
-  });
-}
 const run = (p, ...args) =>
   execFileSync(cli, args, {
     input: JSON.stringify(p),
@@ -107,14 +99,17 @@ test(
   "Mihomo integration • local HTTP relay, no subscription or internet",
   {
     skip:
-      !process.env.MIHOMO && !existsSync(core)
-        ? "Set MIHOMO to a core executable"
+      !process.env.MIHOMO &&
+      !process.env.WINARTER_BROWSER_TEST &&
+      ![core, cli, desktop].every(existsSync)
+        ? "Build the debug binaries and set MIHOMO to a core executable"
         : false,
     timeout: process.env.WINARTER_FIREFOX_TEST ? 180000 : 95000,
   },
   async (t) => {
     assert.ok(existsSync(core), "MIHOMO must name an existing executable");
     assert.ok(existsSync(cli), "Build winarter-rules first");
+    assert.ok(existsSync(desktop), "Build the Winarter debug executable first");
     const home = mkdtempSync(join(tmpdir(), "winarter-test-"));
     const direct = createServer((req, res) => {
       if (req.url === "/hold") {
@@ -258,7 +253,8 @@ test(
         out.on("data", (s) => (log += s));
       for (let i = 0; i < 100 && child.exitCode === null; i++) {
         await wait(65);
-        // The controller starts before the mixed proxy listener on cold starts.
+        // Both the API and the mixed listener can be up while the core still
+        // loads providers. Probe only our loopback fixture until it forwards.
         const ready = await call("/version").then(
           async (r) => {
             await r.text();
@@ -266,12 +262,15 @@ test(
           },
           () => false,
         );
-        if (ready && (await listening(port))) return;
+        if (ready) {
+          const probe = await throughCore(host, 600).catch(() => "");
+          if (probe === "DIRECT" || probe === "PROXY") return;
+        }
       }
       throw Error(log.slice(-1500));
     };
-    async function check(name, want) {
-      const actual = await new Promise((ok, fail) => {
+    function throughCore(name, timeout) {
+      return new Promise((ok, fail) => {
         const authority = name + ":" + target;
         let req = request(
           {
@@ -284,13 +283,20 @@ test(
           (res) => {
             let b = "";
             res.on("data", (s) => (b += s));
-            res.on("end", () => ok(b));
+            res.on("error", fail);
+            res.on("end", () =>
+              ok(res.statusCode === 200 ? b : "HTTP " + res.statusCode),
+            );
           },
         );
-        req.setTimeout(4000, () => req.destroy(Error("timeout")));
+        req.setTimeout(timeout, () => req.destroy(Error("timeout")));
         req.on("error", fail);
         req.end();
       });
+    }
+    async function check(name, want) {
+      // Test each real routing assertion once. Never retry a wrong route.
+      const actual = await throughCore(name, 4000);
       assert.equal(actual, want, name + " " + log.slice(-850));
       t.diagnostic(name + " → " + actual);
     }
@@ -353,17 +359,10 @@ test(
           "\\\\.\\pipe\\verge-mihomo-sidecar-release-" + randomUUID();
       writeFileSync(runtime, JSON.stringify(base));
       await start(base);
-      const worker = spawn(
-        resolve(
-          "src-tauri/target/debug/winarter" +
-            (process.platform === "win32" ? ".exe" : ""),
-        ),
-        ["--worker"],
-        {
-          env: { ...process.env, WINARTER_TEST_ROOT: home },
-          windowsHide: true,
-        },
-      );
+      const worker = spawn(desktop, ["--worker"], {
+        env: { ...process.env, WINARTER_TEST_ROOT: home },
+        windowsHide: true,
+      });
       worker.stderr.on("data", (s) => (log += s));
       try {
         const service = join(dataDir, "service.json");
@@ -409,10 +408,7 @@ test(
             l = Buffer.alloc(4);
           l.writeUInt32LE(b.length);
           const out = execFileSync(
-            resolve(
-              "src-tauri/target/debug/winarter" +
-                (process.platform === "win32" ? ".exe" : ""),
-            ),
+            desktop,
             ["chrome-extension://glflgjjfphjaeglhlcogcigiamipdnek/"],
             {
               input: Buffer.concat([l, b]),
@@ -605,19 +601,12 @@ test(
         });
         await check("github.com", "DIRECT");
         const uninstallRestore = () =>
-          execFileSync(
-            resolve(
-              "src-tauri/target/debug/winarter" +
-                (process.platform === "win32" ? ".exe" : ""),
-            ),
-            ["--restore-for-uninstall"],
-            {
-              env: { ...process.env, WINARTER_TEST_ROOT: home },
-              windowsHide: true,
-              timeout: 8000,
-              stdio: "pipe",
-            },
-          );
+          execFileSync(desktop, ["--restore-for-uninstall"], {
+            env: { ...process.env, WINARTER_TEST_ROOT: home },
+            windowsHide: true,
+            timeout: 8000,
+            stdio: "pipe",
+          });
         const beforeUninstall = readFileSync(script, "utf8");
         writeFileSync(script, beforeUninstall + "\n// changed");
         assert.throws(uninstallRestore);
