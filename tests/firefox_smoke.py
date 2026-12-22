@@ -10,7 +10,6 @@ import time
 from zipfile import ZipFile
 
 from selenium import webdriver
-from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.firefox.service import Service
 from selenium.webdriver.support.ui import WebDriverWait
@@ -79,23 +78,39 @@ def firefox_test(root, home, proxy, direct):
         wait = WebDriverWait(driver, 15, poll_frequency=.2)
         main = driver.current_window_handle
 
-        def visit(name, want, transition=False):
+        def visit(name, want):
             url = f'http://{name}:{direct}/check?t={time.time_ns()}'
-            deadline = time.monotonic() + (15 if transition else 0)
-            while True:
-                try:
-                    driver.get(url + '&n=' + str(time.time_ns()))
-                    actual = driver.find_element(By.TAG_NAME, 'body').text.strip()
-                except WebDriverException as exc:
-                    if not any(s in exc.msg.lower() for s in ('blocked', 'denied', 'ns_error_content_blocked')):
-                        raise
-                    actual = 'BLOCK'
-                if actual == want:
-                    break
-                if time.monotonic() >= deadline:
-                    raise AssertionError((name, actual[:160], want))
-                time.sleep(.35)
+            driver.get(url)
+            actual = driver.find_element(By.TAG_NAME, 'body').text.strip()
+            assert actual == want, (name, actual[:160], want)
             print('Firefox', name, '->', actual)
+
+        def verify_sites(blocked):
+            # Firefox leaves a blocked top-level navigation pending. Probe from
+            # the allowed exception on the same loopback HTTP server instead.
+            # Confirm all three are reachable both before and after protection.
+            # A timeout, wrong response, CORS failure at baseline, or failure
+            # of the exception is never a successful protection result.
+            names = ['guard.test', 'sub.guard.test', 'docs.guard.test']
+            expected = ['TypeError', 'TypeError', 'DIRECT'] if blocked else ['DIRECT'] * 3
+            deadline = time.monotonic() + 14
+            while True:
+                urls = [f'http://{name}:{direct}/firefox-check?t={time.time_ns()}' for name in names]
+                results = driver.execute_async_script("""
+                    const [urls, finish] = arguments;
+                    Promise.all(urls.map(async url => {
+                      try {
+                        const r = await fetch(url, {cache:'no-store',signal:AbortSignal.timeout(3000)});
+                        return await r.text();
+                      } catch (error) { return error.name; }
+                    })).then(finish);
+                """, urls)
+                if results == expected:
+                    print('Firefox same-IP main domain, subdomain, exception:', ', '.join(results))
+                    return
+                if results[-1] != 'DIRECT' or 'TimeoutError' in results or time.monotonic() > deadline:
+                    raise AssertionError((names, results, expected))
+                time.sleep(.35)
 
         visit('firefox.route.test', 'DIRECT')
         addon = driver.install_addon(str(path), temporary=True)
@@ -109,14 +124,14 @@ def firefox_test(root, home, proxy, direct):
         visit('firefox.route.test', 'PROXY')
         print("FIREFOX_TABS")
         assert input() == 'ok'
-        visit('guard.test', 'DIRECT')
+        visit('docs.guard.test', 'DIRECT')
+        verify_sites(False)
         print("OFFLINE")
         assert input() == 'ok'
-        visit('guard.test', 'BLOCK', transition=True)
-        visit('sub.guard.test', 'BLOCK')
-        visit('docs.guard.test', 'DIRECT')
+        verify_sites(True)
         print("ONLINE")
         assert input() == 'ok'
-        visit('guard.test', 'DIRECT', transition=True)
+        verify_sites(False)
+        visit('guard.test', 'DIRECT')
         driver.uninstall_addon(addon)
         print('Firefox popup, native messaging, shared tabs, scoped proxy and site protection passed')

@@ -123,6 +123,13 @@ test(
         return;
       }
       res.setHeader("Connection", "close");
+      if (req.url.startsWith("/firefox-check?")) {
+        res.setHeader(
+          "Access-Control-Allow-Origin",
+          "http://docs.guard.test:" + target,
+        );
+        res.setHeader("Cache-Control", "no-store");
+      }
       res.end("DIRECT");
     });
     const relay = createServer((_, res) => res.end("PROXY"));
