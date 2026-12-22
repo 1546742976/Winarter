@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{rules::basename, sockets::Snapshot};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     net::SocketAddr,
     time::{Duration, Instant},
 };
@@ -21,9 +21,39 @@ pub(super) struct Scanner {
 #[derive(Debug)]
 struct Process {
     pid: u32,
+    parent: Option<u32>,
+    observed_path: bool,
     app: String,
     started: u64,
     name: String,
+}
+
+impl Process {
+    // Some games start a second, protected copy of their executable. The
+    // launcher may own the local sockets while its child owns the UDP traffic.
+    // Require a live parent chain, a unique installation and a known root path.
+    // Independent launches (even from the same directory) stay separate.
+    fn instance(&self, games: &[Self]) -> u32 {
+        if !std::path::Path::new(&self.app).is_absolute() {
+            return self.pid;
+        }
+        let mut root = self;
+        for _ in 0..16 {
+            let Some(parent) = games.iter().find(|p| {
+                Some(p.pid) == root.parent
+                    && p.app.eq_ignore_ascii_case(&root.app)
+                    && (root.started == 0 || p.started <= root.started)
+            }) else {
+                return if root.observed_path {
+                    root.pid
+                } else {
+                    self.pid
+                };
+            };
+            root = parent;
+        }
+        self.pid
+    }
 }
 
 fn alive(library: &Library, products: &mut ProductCache) -> (Vec<Process>, Vec<Process>) {
@@ -51,6 +81,7 @@ fn alive(library: &Library, products: &mut ProductCache) -> (Vec<Process>, Vec<P
                 continue;
             }
         }
+        let observed_path = std::path::Path::new(&app).is_absolute();
         let registered = library.client(&app);
         let exe = basename(&app);
         let by_image = known.get(&exe.to_lowercase());
@@ -95,6 +126,8 @@ fn alive(library: &Library, products: &mut ProductCache) -> (Vec<Process>, Vec<P
         };
         list.push(Process {
             pid: pid.as_u32(),
+            parent: p.parent().map(|pid| pid.as_u32()),
+            observed_path,
             app: full,
             started: p.start_time(),
             name,
@@ -217,9 +250,9 @@ fn relay_clients(s: &Snapshot, booster: &Process, games: &[Process]) -> Vec<Game
         .filter(|row| row.pid == booster.pid)
         .filter_map(|row| row.peer.map(|peer| (row.local, peer)))
         .collect();
-    let mut found = Vec::new();
+    let mut found = BTreeMap::<u32, (&Process, BTreeSet<Link>)>::new();
     for g in games {
-        let mut links = BTreeSet::new();
+        let instance = g.instance(games);
         for t in s.tcp.iter().filter(|r| r.pid == g.pid) {
             let Some(peer) = t.peer else { continue };
             // Match both ends, including IP family and the game-side port.
@@ -232,22 +265,26 @@ fn relay_clients(s: &Snapshot, booster: &Process, games: &[Process]) -> Vec<Game
             {
                 continue;
             }
-            links.insert(Link {
-                network: "tcp",
-                game_port: t.local.port(),
-                accelerator_port: peer.port(),
-            });
-        }
-        if !links.is_empty() {
-            found.push(Game {
-                name: g.name.clone(),
-                app: g.app.clone(),
-                links: links.into_iter().take(64).collect(),
-                ..Default::default()
-            });
+            found
+                .entry(instance)
+                .or_insert_with(|| (g, BTreeSet::new()))
+                .1
+                .insert(Link {
+                    network: "tcp",
+                    game_port: t.local.port(),
+                    accelerator_port: peer.port(),
+                });
         }
     }
     found
+        .into_values()
+        .map(|(g, links)| Game {
+            name: g.name.clone(),
+            app: g.app.clone(),
+            links: links.into_iter().take(64).collect(),
+            ..Default::default()
+        })
+        .collect()
 }
 
 fn associate(
@@ -277,7 +314,8 @@ fn associate(
     let Some(game) = matches.next() else {
         return result;
     };
-    if matches.next().is_some()
+    let instance = game.instance(games);
+    if matches.any(|g| g.instance(games) != instance)
         || result
             .games
             .first()
@@ -294,13 +332,15 @@ fn associate(
                 })
         })
     });
-    let has_udp = s
+    let has_udp = s.udp.iter().any(|(pid, addr)| {
+        !addr.ip().is_loopback()
+            && games
+                .iter()
+                .any(|g| g.pid == *pid && g.instance(games) == instance)
+    }) && s
         .udp
         .iter()
-        .any(|(pid, addr)| *pid == game.pid && !addr.ip().is_loopback())
-        && s.udp
-            .iter()
-            .any(|(pid, addr)| *pid == booster.pid && !addr.ip().is_loopback());
+        .any(|(pid, addr)| *pid == booster.pid && !addr.ip().is_loopback());
     // A port choice in acc_config.json is only a candidate. Confirm it
     // against a live local pair or an active node connection plus game I/O.
     if result.games.is_empty() {
@@ -428,6 +468,8 @@ mod tests {
     fn process(pid: u32, name: &str) -> Process {
         Process {
             pid,
+            parent: None,
+            observed_path: std::path::Path::new(name).is_absolute(),
             app: name.into(),
             name: provider(name)
                 .or_else(|| game_title(name))
@@ -486,6 +528,76 @@ mod tests {
         assert!(associate(&b, &s, &games, session(), false).games.is_empty());
         s.tcp[1].pid = 1;
         s.tcp.pop();
+        assert!(associate(&b, &s, &games, session(), false).games.is_empty());
+    }
+    #[test]
+    fn pubg_child_and_parent_share_a_session_only_for_one_verified_installation() {
+        let b = process(1, "GuGuai.exe");
+        let path = r"D:\Games\PUBG\TslGame.exe";
+        let mut games = [process(2, path), process(3, path)];
+        games[1].parent = Some(2);
+        games[1].observed_path = false;
+        games[1].started = 4;
+        let current = || {
+            Some(gu_guai::Session {
+                title: "pubg".into(),
+                tcp: Some(3210),
+                udp: Some(4321),
+            })
+        };
+        let mut s = Snapshot::default();
+        pair(&mut s, 2, 16566, 44002);
+        let linked = associate(&b, &s, &games, current(), false);
+        assert!(!linked.ambiguous);
+        assert_eq!(linked.games[0].ports.len(), 2);
+        pair(&mut s, 3, 16567, 44002);
+        games.reverse();
+        let split = associate(&b, &s, &games, current(), false);
+        assert!(!split.ambiguous);
+        assert_eq!(split.games.len(), 1);
+        assert_eq!(split.games[0].links.len(), 2);
+        assert_eq!(split.games[0].ports.len(), 2);
+        // A second independent instance or regional edition must never
+        // receive a node port based solely on a shared executable name.
+        games[0].parent = None;
+        let independent = associate(&b, &s, &games, current(), false);
+        assert!(independent.ambiguous);
+        assert!(independent.games.iter().all(|g| g.ports.is_empty()));
+        games[0].parent = Some(2);
+        games[1].started = 5;
+        assert!(associate(&b, &s, &games, current(), false).ambiguous);
+        games[1].started = 1;
+        games[1].observed_path = false;
+        assert!(associate(&b, &s, &games, current(), false).ambiguous);
+        games[1].observed_path = true;
+        games[0].app = r"D:\Other\TslGame.exe".into();
+        assert!(associate(&b, &s, &games, current(), false).ambiguous);
+    }
+    #[test]
+    fn game_io_from_a_verified_child_counts_without_a_tcp_loopback() {
+        let b = process(1, "GuGuai.exe");
+        let path = r"C:\Games\Apex\r5apex.exe";
+        let mut games = [process(2, path), process(3, path)];
+        games[1].parent = Some(2);
+        let mut s = Snapshot::default();
+        s.tcp.push(Tcp {
+            pid: 1,
+            local: "10.0.0.1:16990".parse().unwrap(),
+            peer: Some("192.0.2.4:3210".parse().unwrap()),
+        });
+        s.udp.extend([
+            (1, "0.0.0.0:50001".parse().unwrap()),
+            (3, "0.0.0.0:50003".parse().unwrap()),
+        ]);
+        let result = associate(&b, &s, &games, session(), false);
+        assert!(!result.ambiguous);
+        assert_eq!(result.games[0].ports.len(), 2);
+        games[1].parent = None;
+        let independent = associate(&b, &s, &games, session(), false);
+        assert!(independent.ambiguous && independent.games.is_empty());
+        games[1].parent = Some(2);
+        games[1].app = r"D:\Games\Unrelated.exe".into();
+        games[1].name = "Unrelated".into();
         assert!(associate(&b, &s, &games, session(), false).games.is_empty());
     }
     #[test]
