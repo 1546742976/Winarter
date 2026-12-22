@@ -136,6 +136,13 @@ jobs:
         run: bash scripts/bundle-mac.sh
       - name: Verify native packages
         run: node scripts/packages.mjs ${{ matrix.name }}
+      - name: Test application monitor with Windows PowerShell and PowerShell 7
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -NonInteractive -File ./tests/app_proxy.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tests/app_proxy.ps1
       - name: Test Windows installation, guard lifecycle and removal
         if: runner.os == 'Windows'
         env:

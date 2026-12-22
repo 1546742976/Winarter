@@ -3,6 +3,25 @@
     nsExec::ExecToLog '"$INSTDIR\winarter.exe" --stop-worker'
 !macroend
 
+!macro NSIS_HOOK_POSTINSTALL
+  nsExec::ExecToStack '"$INSTDIR\winarter.exe" --sync-app-proxy'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    MessageBox MB_ICONEXCLAMATION|MB_OK "应用守护未更新，请在「安全保护」中重新检测。 / Retry app diagnostics in Protection." /SD IDOK
+  ${EndIf}
+  ; No service or identical image: no admin prompt. Update an existing
+  ; installation in place, without re-registering the service.
+  nsExec::ExecToStack '"$INSTDIR\winarter.exe" --sync-guard'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    DetailPrint "Winarter Guard update pending ($0)"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Winarter 已安装，保护服务未同步。请在「安全保护」中重试更新服务。 / Winarter installed. Retry the Guard update in Protection." /SD IDOK
+    SetErrorLevel 2
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
   IfFileExists "$INSTDIR\winarter.exe" 0 winarter_finished
   ${If} $UpdateMode = 1

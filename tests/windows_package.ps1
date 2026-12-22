@@ -44,19 +44,36 @@ function Test-GitHubConnection([string]$ProbePath, [bool]$Expected) {
     if ($Expected -and $proc.ExitCode -ne 0) { throw "Connectivity control failed ($($proc.ExitCode))" }
     if (!$Expected -and $proc.ExitCode -notin 7,28) { throw "Expected a blocked connection, got $($proc.ExitCode)" }
 }
-Invoke-TestInstaller $installer.FullName @('/S', "/D=$folder")
-if (!(Test-Path -LiteralPath $source)) { throw 'Executable missing after installation' }
-node scripts/native-check.mjs $source
-if ($LASTEXITCODE -ne 0) { throw 'Installed browser host did not start' }
-foreach ($engine in 'chromium','firefox','safari') {
-    if (!(Test-Path -LiteralPath (Join-Path $folder "extensions\$engine\manifest.json"))) {
-        throw "Missing extension $engine"
-    }
-}
+# Exercise a real upgrade from the last installer that left Guard behind.
+$legacy = Join-Path $env:RUNNER_TEMP 'winarter-0.1.1-setup.exe'
+$legacyDigest = '5B11DCB3BB14ED113315A502EE86B25A0894C42E98A3584E0AFD3D8B39B9B870'
+Invoke-WebRequest -Uri 'https://github.com/1546742976/Winarter/releases/download/v0.1.1/Winarter-0.1.1-windows-x64.exe' -OutFile $legacy -MaximumRetryCount 3
+if ((Get-FileHash -LiteralPath $legacy).Hash -ne '57DCD26E2EAAD3C3A322765CA542CB5364F555943A128B49443BF502B1D16CBF') { throw 'Unexpected legacy installer' }
+Invoke-TestInstaller $legacy @('/S', "/D=$folder")
+if ((Get-FileHash -LiteralPath $source).Hash -ne $legacyDigest) { throw 'Unexpected legacy application' }
+$guardImage = Join-Path $env:ProgramFiles 'WinarterGuard\WinarterGuard.exe'
 Copy-Item -LiteralPath $reference -Destination $probe
 Test-GitHubConnection $probe $true
 try {
     & ./scripts/install-guard.ps1
+    $before = Get-CimInstance Win32_Service -Filter "Name='WinarterGuard'"
+    if ($before.State -ne 'Running' -or (Get-FileHash -LiteralPath $guardImage).Hash -ne $legacyDigest) { throw 'Old guard not running' }
+    Invoke-TestInstaller $installer.FullName @('/S', '/UPDATE', "/D=$folder")
+    $after = Get-CimInstance Win32_Service -Filter "Name='WinarterGuard'"
+    $newDigest = (Get-FileHash -LiteralPath $source).Hash
+    if ($newDigest -eq $legacyDigest -or (Get-FileHash -LiteralPath $guardImage).Hash -ne $newDigest -or
+        $after.State -ne 'Running' -or $before.ProcessId -eq $after.ProcessId -or $before.PathName -ne $after.PathName -or
+        $before.StartName -ne $after.StartName -or $before.StartMode -ne $after.StartMode) { throw 'Guard upgrade did not preserve the service' }
+    Invoke-TestInstaller $source @('--sync-guard')
+    if ((Get-CimInstance Win32_Service -Filter "Name='WinarterGuard'").ProcessId -ne $after.ProcessId) { throw 'Identical guard was restarted' }
+    Write-Host 'NSIS upgraded the running 0.1.1 Guard, verified hash, owner, startup and no-op reinstall.'
+    node scripts/native-check.mjs $source
+    if ($LASTEXITCODE -ne 0) { throw 'Installed browser host did not start' }
+    foreach ($engine in 'chromium','firefox','safari') {
+        if (!(Test-Path -LiteralPath (Join-Path $folder "extensions\$engine\manifest.json"))) {
+            throw "Missing extension $engine"
+        }
+    }
     New-Item -Path $client -Force | Out-Null
     Write-TestPolicy $false
     Wait-GuardState '保护待命 · 1'
@@ -77,6 +94,8 @@ try {
     & ./scripts/remove-guard.ps1
 }
 if (Get-Service WinarterGuard -ErrorAction SilentlyContinue) { throw 'Service was not removed' }
+Invoke-TestInstaller $source @('--sync-guard')
+if (Get-Service WinarterGuard -ErrorAction SilentlyContinue) { throw 'Update registered an unrequested guard' }
 Invoke-TestInstaller (Join-Path $folder 'uninstall.exe') @('/S')
 for ($i=0; $i -lt 40 -and (Test-Path -LiteralPath $source); $i++) { Start-Sleep -Milliseconds 500 }
 if (Test-Path -LiteralPath $source) { throw 'Application still installed' }

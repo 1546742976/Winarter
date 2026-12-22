@@ -2,7 +2,9 @@ import { useState, useEffect, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ExternalLink, RefreshCw } from "lucide-react";
 import { useApp } from "./store";
 import { Trend } from "./dashboard";
-import { base, size, type Action } from "./types";
+import { appRule, base, connectionDirection, size, type Action } from "./types";
+import { useTrafficFilter } from "./traffic";
+import { ProxyWatch } from "./proxy";
 import { rpc, frame } from "./api";
 import pkg from "../package.json";
 function Setting({
@@ -47,6 +49,7 @@ export function Options({ guard }: { guard: boolean }) {
     autostart: false,
     verge: false,
     platform: "",
+    guardVersion: null as string | null,
   });
   const loadOptions = () =>
     rpc<typeof system>("options").then(setSystem).catch(say);
@@ -67,19 +70,31 @@ export function Options({ guard }: { guard: boolean }) {
       await rpc(op, fields);
       tell(message);
     });
-  function guardSetup(remove = false) {
+  function guardSetup(remove = false, sync = false) {
     confirm(
-      remove ? "卸载保护服务？" : "安装系统保护服务？",
+      remove
+        ? "卸载保护服务？"
+        : sync
+          ? "更新保护服务到 " + pkg.version + "？"
+          : "安装系统保护服务？",
       remove
         ? "停止 Winarter Guard，释放本程序的动态过滤规则。"
-        : "Windows 将请求管理员授权。服务用于在内核失效时阻断受保护应用的外连。操作只影响当前授权用户，始终允许本机回环连接。",
+        : sync
+          ? "Windows 将请求管理员授权。升级会短暂重启运行中的服务，保留原用户和启动方式。正在拦截时请先恢复代理连接。"
+          : "Windows 将请求管理员授权。服务用于在内核失效时阻断受保护应用的外连。操作只影响当前授权用户，始终允许本机回环连接。",
       remove ? "卸载" : "继续授权",
       () =>
-        task(
-          "guard",
-          { remove },
-          remove ? "已卸载保护服务" : "已安装，正在等待服务状态",
-        ),
+        run(async () => {
+          await rpc("guard", { remove, sync });
+          await loadOptions();
+          tell(
+            remove
+              ? "已卸载保护服务"
+              : sync
+                ? "保护服务已同步"
+                : "已安装，正在等待服务状态",
+          );
+        }),
     );
   }
   if (guard)
@@ -111,20 +126,35 @@ export function Options({ guard }: { guard: boolean }) {
           </Setting>
           <Setting
             name="Windows 保护服务"
-            description="安装或卸载时需要管理员授权。后台停止心跳后会释放过滤，保护并非永久锁网。"
+            description={
+              system.platform === "windows"
+                ? (system.guardVersion
+                    ? "Guard " +
+                      (system.guardVersion === "unknown"
+                        ? "版本未知"
+                        : system.guardVersion) +
+                      " · Winarter " +
+                      pkg.version +
+                      "。升级主程序时一并更新。"
+                    : "未安装。") +
+                  "更改服务需要管理员授权。后台停止心跳后会释放过滤。"
+                : "仅 Windows 可用。"
+            }
           >
-            <button
-              disabled={system.platform !== "windows"}
-              onClick={() => guardSetup()}
-            >
-              安装服务
-            </button>
-            <button
-              disabled={system.platform !== "windows"}
-              onClick={() => guardSetup(true)}
-            >
-              卸载
-            </button>
+            {!system.guardVersion && (
+              <button
+                disabled={system.platform !== "windows"}
+                onClick={() => guardSetup()}
+              >
+                安装服务
+              </button>
+            )}
+            {system.guardVersion && system.guardVersion !== pkg.version && (
+              <button onClick={() => guardSetup(false, true)}>更新服务</button>
+            )}
+            {system.guardVersion && (
+              <button onClick={() => guardSetup(true)}>卸载</button>
+            )}
           </Setting>
           <Setting
             name="指定策略失效"
@@ -158,6 +188,7 @@ export function Options({ guard }: { guard: boolean }) {
             </select>
           </Setting>
         </section>
+        {system.platform === "windows" && <ProxyWatch key={state.rev} />}
         <section className="panel explain">
           <h3>保护范围</h3>
           <p>
@@ -423,6 +454,11 @@ export function Monitor() {
       .toLowerCase()
       .includes(query.toLowerCase()),
   );
+  const traffic = useTrafficFilter(
+    list.map((c) => ({ r: appRule(state.policy.rules, c.app), list: [c] })),
+    () => {},
+    "live",
+  );
   return (
     <>
       <div className="heading">
@@ -435,6 +471,7 @@ export function Monitor() {
         </span>
       </div>
       <Trend />
+      {traffic.controls}
       <p className="muted">
         仅显示内核观察到的连接，最多展示 1000 条。短连接可能未被采集。
       </p>
@@ -446,18 +483,21 @@ export function Monitor() {
           <span>下载</span>
           <span>上传</span>
         </div>
-        {list.map((c) => (
+        {traffic.filtered.map(({ list: [c] }) => (
           <div key={c.id}>
             <span title={c.app}>{base(c.app) || "未知应用"}</span>
             <span title={c.host}>{c.host || "域名未知"}</span>
             <span title={c.chain?.join(" ← ")}>
-              {c.chain?.join(" ← ") || "未观察到"}
+              {connectionDirection(c) === "direct"
+                ? "直连"
+                : (connectionDirection(c) === "proxy" ? "代理 · " : "") +
+                  (c.chain?.join(" ← ") || "未识别")}
             </span>
             <span>{size(c.download)}</span>
             <span>{size(c.upload)}</span>
           </div>
         ))}
-        {!list.length && <div className="empty">暂无匹配连接</div>}
+        {!traffic.filtered.length && <div className="empty">暂无匹配连接</div>}
       </section>
     </>
   );

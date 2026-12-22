@@ -107,6 +107,17 @@ def smoke(tmp):
             assert page.evaluate('document.title') == 'Winarter'
             details = page.evaluate("window.__TAURI_INTERNALS__.invoke('rpc',{req:{op:'options'}})")
             assert details['platform'] == 'windows' and not details['verge']
+            page.locator('nav').get_by_role('button', name='应用管理').click()
+            app_rows = page.locator('.list .item')
+            page.get_by_role('button', name='筛选未设置', exact=True).click()
+            expect(app_rows.first).to_be_visible()
+            for action in ['筛选直连','筛选代理']:
+                page.get_by_role('button', name=action, exact=True).click()
+                expect(app_rows).to_have_count(0)
+            page.get_by_label('筛选依据').select_option('live')
+            page.get_by_role('button', name='筛选暂无去向', exact=True).click()
+            expect(app_rows.first).to_be_visible()
+            print('WebView2: app routing filters and offline visibility passed')
             page.locator('nav').get_by_role('button', name='网站管理').click()
             page.get_by_role('button', name='添加网站').first.click()
             page.get_by_placeholder('github.com').fill('https://example.org/private-path?x=1')

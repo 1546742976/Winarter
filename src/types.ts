@@ -37,6 +37,7 @@ export type Connection = {
 };
 export type Conflict = { index: number; by: number; same: boolean };
 export type State = {
+  platform?: string;
   policy: Policy;
   rev: number;
   linked: boolean;
@@ -130,6 +131,42 @@ export const label = (r?: Rule) =>
           }[r.action];
 export const title = (r: Rule) =>
   [r.domain, base(r.app)].filter(Boolean).join(" · ");
+// The first enabled app-only rule wins, in the same order as the compiled
+// policy. Site and site+process rules may change individual connections.
+export function appRule(rules: Rule[], path: string) {
+  if (!path) return;
+  return rules.find(
+    (r) => !r.disabled && !r.domain && !!r.app && appMatch(r.app, path),
+  );
+}
+export type Direction = "direct" | "proxy" | "unset" | "other";
+export function ruleDirection(r?: Rule): Direction {
+  if (!r || r.disabled) return "unset";
+  if (r.action === "direct") return "direct";
+  return r.action === "proxy" || r.action === "named" ? "proxy" : "other";
+}
+export function connectionDirection(c: Connection): Direction {
+  const exit = c.chain?.[0]?.trim().toUpperCase();
+  if (!exit) return "unset";
+  if (exit === "DIRECT") return "direct";
+  if (["REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "UNKNOWN"].includes(exit))
+    return "other";
+  return "proxy";
+}
+export function trafficDirections(list: Connection[]): Set<Direction> {
+  return new Set<Direction>(
+    list.length ? list.map(connectionDirection) : ["unset"],
+  );
+}
+export function trafficLabel(list: Connection[]) {
+  if (!list.length) return "暂无连接";
+  const directions = trafficDirections(list);
+  if (directions.has("direct") && directions.has("proxy")) return "直连 / 代理";
+  if (directions.size > 1) return "多种去向";
+  if (directions.has("direct")) return "直连";
+  if (directions.has("proxy")) return "代理";
+  return directions.has("other") ? "其他" : "未识别";
+}
 export const route = (c: Connection) =>
   c.chain?.[0] === "DIRECT" ? "直连" : c.chain?.[0] || "未知";
 export function observed(list: Connection[]) {

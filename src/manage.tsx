@@ -9,14 +9,17 @@ import {
 } from "lucide-react";
 import { useApp } from "./store";
 import { rpc } from "./api";
+import { FlowSummary, useTrafficFilter } from "./traffic";
+import { AppProxy } from "./proxy";
 import {
   appMatch,
+  appRule,
   base,
-  eq,
   fresh,
   hostMatch,
   label,
   observed,
+  trafficLabel,
   size,
   title,
   type Rule,
@@ -56,17 +59,21 @@ export function Manage({ sites }: { sites: boolean }) {
     : ["全部应用", "运行中", "联网中", "已设规则"];
   const q = query.trim().toLowerCase(),
     rules = state.policy.rules;
-  const rows = useMemo(() => {
+  const candidatesByTab = useMemo(() => {
     const result: Row[] = [];
     const groups = new Map<string, Connection[]>();
+    // A process name without a path is only attributable when unambiguous.
+    const paths = new Map<string, string>();
+    for (const a of apps) {
+      const name = base(a.path).toLowerCase();
+      paths.set(name, paths.has(name) ? "" : a.path.toLowerCase());
+    }
     for (const c of state.connections) {
-      for (const path of new Set([c.app, base(c.app)])) {
-        if (!path) continue;
-        const k = path.toLowerCase(),
-          v = groups.get(k) || [];
-        v.push(c);
-        groups.set(k, v);
-      }
+      if (!c.app) continue;
+      const k = paths.get(c.app.toLowerCase()) || c.app.toLowerCase();
+      const v = groups.get(k) || [];
+      v.push(c);
+      groups.set(k, v);
     }
     if (sites) {
       const websites = rules.filter((r) => r.domain);
@@ -114,21 +121,15 @@ export function Manage({ sites }: { sites: boolean }) {
         );
     } else {
       const appRules = rules.filter((r) => !r.domain);
-      const known = new Set<string>();
+      const known = new Set(
+        apps.flatMap((a) => [a.path.toLowerCase(), base(a.path).toLowerCase()]),
+      );
       for (const a of apps) {
         const r =
-          appRules.find((r) => eq(r.app, a.path)) ||
-          appRules.find((r) => eq(r.app, base(a.path)));
-        if (r) known.add(r.id);
+          appRule(appRules, a.path) ||
+          appRules.find((r) => appMatch(r.app, a.path));
         if (!(a.name + " " + a.path).toLowerCase().includes(q)) continue;
-        const list =
-          groups.get(a.path.toLowerCase()) ||
-          state.connections.filter(
-            (c) =>
-              !c.app.includes("\\") &&
-              !c.app.includes("/") &&
-              eq(c.app, base(a.path)),
-          );
+        const list = groups.get(a.path.toLowerCase()) || [];
         const online = a.online || list.length > 0;
         if (
           (tab === 1 && !a.running) ||
@@ -147,20 +148,22 @@ export function Manage({ sites }: { sites: boolean }) {
         });
       }
       // The core may identify processes that exited since the last local scan.
-      const detected = new Set(
-        apps.flatMap((a) => [a.path.toLowerCase(), base(a.path).toLowerCase()]),
-      );
+      const detected = new Set(apps.map((a) => a.path.toLowerCase()));
       for (const c of state.connections) {
         if (
           !c.app ||
+          paths.get(c.app.toLowerCase()) ||
           detected.has(c.app.toLowerCase()) ||
           !c.app.toLowerCase().includes(q) ||
           tab === 1
         )
           continue;
         detected.add(c.app.toLowerCase());
-        const r = appRules.find((r) => appMatch(r.app, c.app));
-        if (r) known.add(r.id);
+        const r =
+          appRule(appRules, c.app) ||
+          appRules.find((r) => appMatch(r.app, c.app));
+        known.add(c.app.toLowerCase());
+        known.add(base(c.app).toLowerCase());
         if (tab !== 3 || r)
           result.push({
             key: c.app,
@@ -174,7 +177,7 @@ export function Manage({ sites }: { sites: boolean }) {
       }
       for (const r of appRules)
         if (
-          !known.has(r.id) &&
+          !known.has(r.app.toLowerCase()) &&
           r.app.toLowerCase().includes(q) &&
           tab !== 1 &&
           tab !== 2
@@ -200,6 +203,11 @@ export function Manage({ sites }: { sites: boolean }) {
     state.tabs,
     state.history,
   ]);
+  const traffic = useTrafficFilter(candidatesByTab, () => {
+    select("");
+    show(100);
+  });
+  const rows = sites ? candidatesByTab : traffic.filtered;
   const row = rows.find((x) => x.key === key) || rows[0];
   const batch = sites && tab > 0;
   const candidates = batch ? rows.filter((r) => !r.r).map((r) => r.domain) : [];
@@ -278,6 +286,12 @@ export function Manage({ sites }: { sites: boolean }) {
           </button>
         ))}
       </div>
+      {!sites && traffic.controls}
+      {!sites && traffic.live && (
+        <p className="flowHint">
+          仅统计 Clash 观察到的连接。同一应用可同时出现在直连和代理中。
+        </p>
+      )}
       {sites && tab === 1 && (
         <div className="note">
           已连接 {state.browsers} 个浏览器配置。请在扩展中允许读取标签页。
@@ -325,7 +339,7 @@ export function Manage({ sites }: { sites: boolean }) {
             <span>{sites ? "域名" : "应用"}</span>
             <span>{sites ? "适用范围" : "状态"}</span>
             <span>规则策略</span>
-            <span>实际连接</span>
+            <span>{sites ? "实际连接" : "流量去向"}</span>
             <span />
           </div>
           {rows.slice(0, limit).map((x) => (
@@ -377,7 +391,9 @@ export function Manage({ sites }: { sites: boolean }) {
                   {label(x.r)} ⌄
                 </button>
               )}
-              <span title={observed(x.list)}>{observed(x.list)}</span>
+              <span title={observed(x.list)}>
+                {sites ? observed(x.list) : trafficLabel(x.list)}
+              </span>
               <ChevronRight size={15} />
             </div>
           ))}
@@ -423,7 +439,7 @@ export function Manage({ sites }: { sites: boolean }) {
               <dt>{sites ? "生效范围" : "运行状态"}</dt>
               <dd>{row.status}</dd>
               <dt>实际连接</dt>
-              <dd>{observed(row.list)}</dd>
+              <dd>{sites ? observed(row.list) : trafficLabel(row.list)}</dd>
               <dt>{sites ? "子域名规则" : "活动连接下载量"}</dt>
               <dd>
                 {sites
@@ -432,6 +448,14 @@ export function Manage({ sites }: { sites: boolean }) {
                   : size(row.list.reduce((s, c) => s + c.download, 0))}
               </dd>
             </dl>
+            {!sites && <FlowSummary app={row.app} list={row.list} />}
+            {!sites &&
+              state.platform === "windows" &&
+              row.r &&
+              !row.r.disabled &&
+              ["proxy", "named"].includes(row.r.action) && (
+                <AppProxy rule={row.r} key={row.r.id} />
+              )}
             <hr />
             <div className="two">
               <button

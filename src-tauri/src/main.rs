@@ -72,6 +72,15 @@ fn main() -> anyhow::Result<()> {
         Some("--worker") => return broker::serve(),
         #[cfg(windows)]
         Some("--guard") => return winarter::guard::dispatch(),
+        #[cfg(windows)]
+        Some("--sync-guard") => return winarter::guard::sync(None),
+        #[cfg(windows)]
+        Some("--sync-app-proxy") => return winarter::app_proxy::sync_installed(),
+        #[cfg(windows)]
+        Some("--sync-guard-admin") => {
+            anyhow::ensure!(args.len() == 4, "无效的服务升级参数");
+            return winarter::guard::sync(Some((&args[2], &args[3])));
+        }
         Some("--native") => return broker::native(),
         Some(origin)
             if origin == platform::CHROME
@@ -94,6 +103,8 @@ fn main() -> anyhow::Result<()> {
             }
             let _ = platform::register(false);
             let _ = platform::autostart(Some(false));
+            #[cfg(windows)]
+            winarter::app_proxy::cleanup()?;
             return Ok(());
         }
         _ => {}

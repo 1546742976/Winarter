@@ -54,6 +54,38 @@ test("suffix and application boundaries", () => {
   );
   assert.equal(model.observed([]), "未观察到");
 });
+test("traffic filters separate app settings from observed routes", () => {
+  const path = "C:\\Apps\\Chat.exe";
+  const rule = model.fresh("", path);
+  const direct = { ...model.fresh("", "chat.exe"), action: "direct" };
+  const scoped = { ...direct, domain: "site.test" };
+  assert.equal(model.appRule([scoped, direct, rule], path), direct);
+  assert.equal(
+    model.appRule([{ ...direct, disabled: true }, rule], path),
+    rule,
+  );
+  assert.equal(model.appRule([scoped, rule], "D:\\Apps\\Chat.exe"), undefined);
+  assert.equal(model.ruleDirection(direct), "direct");
+  assert.equal(model.ruleDirection({ ...rule, action: "named" }), "proxy");
+  assert.equal(model.ruleDirection({ ...rule, disabled: true }), "unset");
+  assert.equal(model.ruleDirection(), "unset");
+  for (const action of ["block", "follow"])
+    assert.equal(model.ruleDirection({ ...rule, action }), "other");
+  const flows = [
+    { chain: ["DIRECT", "Default"] },
+    { chain: ["Node", "Proxy"] },
+  ];
+  assert.deepEqual([...model.trafficDirections(flows)], ["direct", "proxy"]);
+  assert.equal(model.trafficLabel(flows), "直连 / 代理");
+  assert.equal(model.trafficLabel([]), "暂无连接");
+  assert.equal(model.connectionDirection({ chain: null }), "unset");
+  assert.equal(model.connectionDirection({ chain: ["REJECT"] }), "other");
+  assert.equal(model.connectionDirection({ chain: ["REJECT-DROP"] }), "other");
+  assert.equal(
+    model.trafficLabel([{ chain: ["one"] }, { chain: ["two"] }]),
+    "代理",
+  );
+});
 test("native browser IDs and permission boundaries", () => {
   const code = readFileSync("src-tauri/src/platform.rs", "utf8");
   for (const browser of ["chromium", "firefox", "safari"]) {

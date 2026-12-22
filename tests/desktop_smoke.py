@@ -26,16 +26,26 @@ def test(home):
         if state.exists(): break
         time.sleep(.1)
     ep = json.loads(state.read_text(encoding='utf8'))
+    flows = []
     def rpc(obj):
         if obj['op']=='apps':
             return [dict(name=n,path='C:\\Apps\\'+n+'.exe',running=i<3,online=i<2,installed=True)
                     for i,n in enumerate(['Steam','Chrome','Telegram','微信','VS Code','Edge'])]
         if obj['op']=='options':
-            return {"platform":"windows","autostart":False,"verge":False}
+            return {"platform":"windows","autostart":False,"verge":False, "guardVersion":"0.1.0"}
+        if obj['op']=='appProxy':
+            assert obj['action'] in ('configure','check')
+            s = rpc({'op':'state'})
+            return dict(rev=s['rev'],port=7897,status='ready',watching=True,healthy=True,
+                        system=True,envCount=5,autostart=True,linked=False,applied=False,
+                        rows=[dict(id=r['id'],processes=1,local=2,external=0,known=True)
+                              for r in s['policy']['rules'] if r['app'] and r['action']=='proxy'])
         req=urllib.request.Request(f"http://127.0.0.1:{ep['port']}/rpc",data=json.dumps(obj).encode(),headers={'Authorization':'Bearer '+ep['token'],'Content-Type':'application/json'})
         opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
         result=json.load(opener.open(req,timeout=5))
         if 'error' in result: raise RuntimeError(result['error'])
+        if flows and obj['op'] in ('state','save','refresh'):
+            result['data'].update(platform='windows',connections=flows,connectionCount=len(flows))
         return result['data']
     server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Quiet,directory=str(ROOT/'dist')))
     threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -64,6 +74,45 @@ def test(home):
             button('Steam直连').click()
             expect(button('Steam直连')).to_have_attribute('aria-pressed','true')
             shot('apps')
+            # Controlled connections make real-vs-configured routing deterministic.
+            for i,(exe,chain) in enumerate([('Steam',['DIRECT']),('Chrome',['Relay A','Group']),('Chrome',['DIRECT']),('Telegram',['Relay B'])]):
+                flows.append(dict(id=str(i),app='C:\\Apps\\'+exe+'.exe',host=f'example{i}.test',
+                                  chain=chain,rule='fixture',download=i*4096,upload=123))
+            button('Chrome代理').click()
+            expect(button('Chrome代理')).to_have_attribute('aria-pressed','true')
+            items=page.locator('.list .item')
+            button('筛选直连').click()
+            expect(items).to_have_count(1)
+            expect(items.first).to_contain_text('Steam')
+            button('筛选未设置').click()
+            expect(items).to_have_count(4)
+            expect(items.first).to_contain_text('Telegram')
+            button('筛选代理').click()
+            expect(items).to_have_count(1)
+            expect(items.first).to_contain_text('直连 / 代理')
+            button('检测与配置').click()
+            expect(page.locator('.appProxy')).to_contain_text('本机代理 2')
+            expect(button('代理启动')).to_be_disabled()
+            page.get_by_label('筛选依据').select_option('live')
+            button('筛选代理').click()
+            expect(items).to_have_count(2)
+            page.locator('main').evaluate('(el)=>el.scrollTo(0,0)')
+            page.locator('.trafficFilters').get_by_role('button',name='筛选代理').evaluate('(el)=>el.getAnimations().forEach(a=>a.finish())')
+            shot('proxy-lookup')
+            button('筛选直连').click()
+            expect(items).to_have_count(2)
+            button('筛选暂无去向').click()
+            expect(items).to_have_count(3)
+            button('筛选代理').click()
+            button('查看 2 条 ›').click()
+            expect(page.locator('.monitor > div:not(.header)')).to_have_count(2)
+            button('筛选代理').click()
+            expect(page.locator('.monitor')).to_contain_text('Relay A')
+            expect(page.locator('.monitor')).not_to_contain_text('example2.test')
+            tab('安全保护')
+            expect(button('更新服务')).to_be_visible()
+            expect(button('关闭守护')).to_be_visible()
+            print('Traffic filters and per-application diagnostics passed using local fixtures')
             tab('网站管理')
             for host in ['https://GitHub.com/repo?id=private','docs.github.com']:
                 button('添加网站').click()

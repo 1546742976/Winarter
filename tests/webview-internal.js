@@ -43,6 +43,18 @@ async function addSite(site, direct) {
 }
 async function test() {
   await until(() => document.body.textContent.includes("本地编辑模式"));
+  await tab("应用管理");
+  const apply = (name) =>
+    query('.trafficFilters button[aria-label="筛选' + name + '"]').click();
+  await until(() => query(".list .item"));
+  apply("代理");
+  await until(() => !query(".list .item"));
+  apply("直连");
+  await until(() =>
+    query('.trafficFilters button[aria-label="筛选直连"][aria-pressed="true"]'),
+  );
+  apply("未设置");
+  await until(() => query(".list .item"));
   await tab("网站管理");
   await addSite("https://example.org/private-path?x=1", false);
   await addSite("docs.example.org", true);

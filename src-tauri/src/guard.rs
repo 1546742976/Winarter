@@ -11,6 +11,10 @@ pub fn notify(p: &Policy, _linked: bool, _down: bool, _exit: bool) -> String {
 }
 #[cfg(windows)]
 pub use win::*;
+#[cfg(not(windows))]
+pub fn version() -> Option<String> {
+    None
+}
 #[cfg(windows)]
 mod win {
     use crate::{
@@ -35,7 +39,10 @@ mod win {
         Foundation::{LocalFree, HANDLE},
         NetworkManagement::WindowsFilteringPlatform::*,
         Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        Storage::FileSystem::QueryDosDeviceW,
+        Storage::FileSystem::{
+            GetFileVersionInfoSizeW, GetFileVersionInfoW, QueryDosDeviceW, VerQueryValueW,
+            VS_FIXEDFILEINFO,
+        },
         System::SystemInformation::GetTickCount64,
     };
     use winreg::{enums::*, RegKey};
@@ -49,6 +56,75 @@ mod win {
     }
     fn now() -> u64 {
         unsafe { GetTickCount64() }
+    }
+    // Read the installed service image, not the application version or an
+    // acknowledgement that could have been left behind by an old process.
+    pub fn version() -> Option<String> {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("WINARTER_TEST_ROOT").is_some() {
+            return None;
+        }
+        let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey(r"SYSTEM\CurrentControlSet\Services\WinarterGuard")
+            .ok()?;
+        let path = std::path::PathBuf::from(std::env::var_os("ProgramFiles")?)
+            .join(r"WinarterGuard\WinarterGuard.exe");
+        let image: String = key.get_value("ImagePath").ok()?;
+        if !image
+            .to_lowercase()
+            .starts_with(&format!("\"{}\" --guard s-1-", path.display()).to_lowercase())
+        {
+            return Some("unknown".into());
+        }
+        Some(image_version(&path).unwrap_or_else(|| "unknown".into()))
+    }
+    fn image_version(path: &std::path::Path) -> Option<String> {
+        use std::os::windows::ffi::OsStrExt;
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: the path and sub-block are NUL terminated. The query points
+        // into the live version buffer, and its result size is checked.
+        unsafe {
+            let len = GetFileVersionInfoSizeW(path.as_ptr(), null_mut());
+            if !(1..=4 * 1024 * 1024).contains(&len) {
+                return None;
+            }
+            let mut data = vec![0u8; len as usize];
+            if GetFileVersionInfoW(path.as_ptr(), 0, len, data.as_mut_ptr().cast()) == 0 {
+                return None;
+            }
+            let mut ptr = null_mut();
+            let mut size = 0;
+            if VerQueryValueW(
+                data.as_ptr().cast(),
+                wide("\\").as_ptr(),
+                &mut ptr,
+                &mut size,
+            ) == 0
+                || ptr.is_null()
+                || (size as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
+            {
+                return None;
+            }
+            let v = ptr.cast::<VS_FIXEDFILEINFO>().read_unaligned();
+            if v.dwSignature != 0xfeef04bd {
+                return None;
+            }
+            Some(format!(
+                "{}.{}.{}",
+                v.dwProductVersionMS >> 16,
+                v.dwProductVersionMS & 0xffff,
+                v.dwProductVersionLS >> 16
+            ))
+        }
+    }
+    #[cfg(test)]
+    #[test]
+    fn reads_the_real_version_of_the_installed_format() {
+        // Cargo's test executable may lack the application version resource.
+        assert!(image_version(std::path::Path::new("missing-winarter-guard.exe")).is_none());
+        let known = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\kernel32.dll");
+        assert_eq!(image_version(&known).unwrap().split('.').count(), 3);
     }
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
@@ -382,6 +458,46 @@ mod win {
         drop(session);
         ack.set_value("Status", &"服务已停止")?;
         h.set_service_status(status(ServiceState::Stopped))?;
+        Ok(())
+    }
+    /// Only this executable is eligible as the service image. Never take a
+    /// file path or a command from the frontend, service registry, or CLI.
+    pub fn sync(elevated: Option<(&str, &str)>) -> Result<()> {
+        #[cfg(debug_assertions)]
+        ensure!(
+            std::env::var_os("WINARTER_TEST_ROOT").is_none(),
+            "测试环境不更新服务"
+        );
+        if elevated.is_none() && version().is_none() {
+            return Ok(());
+        }
+        let (owner, digest) = elevated.unwrap_or_default();
+        if elevated.is_some() {
+            ensure!(
+                owner.starts_with("S-1-")
+                    && owner[4..].bytes().all(|b| b.is_ascii_digit() || b == b'-')
+                    && digest.len() == 64
+                    && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+                "无效的服务升级请求"
+            );
+        }
+        let script = format!(
+            "$ErrorActionPreference='Stop'\n& {{\n{}\n}} -Source $env:WINARTER_GUARD_SOURCE -Version $env:WINARTER_GUARD_VERSION -Owner $env:WINARTER_GUARD_OWNER -ExpectedHash $env:WINARTER_GUARD_HASH {}",
+            include_str!("../../scripts/update-guard.ps1"),
+            if elevated.is_some() { "-Required" } else { "-Prompt" }
+        );
+        let output = hidden(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+            .current_dir(r"C:\Windows\System32")
+            .env("WINARTER_GUARD_SOURCE", std::env::current_exe()?)
+            .env("WINARTER_GUARD_VERSION", env!("CARGO_PKG_VERSION"))
+            .env("WINARTER_GUARD_OWNER", owner)
+            .env("WINARTER_GUARD_HASH", digest)
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "保护服务未同步。请检查管理员授权、服务归属或当前拦截状态，稍后重试。"
+        );
         Ok(())
     }
     pub fn setup(remove: bool) -> Result<()> {

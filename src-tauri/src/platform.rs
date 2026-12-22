@@ -263,9 +263,11 @@ pub fn desktop(req: Value, resource: PathBuf) -> Result<Value> {
         "pick" => pick(),
         "exportFile" => export(),
         "options" => Ok(
-            json!({"autostart":autostart(None)?,"verge":storage::verge()?.join("profiles.yaml").is_file(),"platform":std::env::consts::OS}),
+            json!({"autostart":autostart(None)?,"verge":storage::verge()?.join("profiles.yaml").is_file(),"platform":std::env::consts::OS, "guardVersion":crate::guard::version()}),
         ),
         "autostart" => Ok(json!(autostart(req["on"].as_bool())?)),
+        #[cfg(windows)]
+        "appProxy" => crate::app_proxy::run(&req),
         "register" => {
             register(req["on"] == true)?;
             Ok(Value::Null)
@@ -286,7 +288,12 @@ pub fn desktop(req: Value, resource: PathBuf) -> Result<Value> {
         "guard" => {
             #[cfg(windows)]
             {
-                crate::guard::setup(req["remove"] == true)?;
+                if req["sync"] == true {
+                    ensure!(crate::guard::version().is_some(), "未安装保护服务");
+                    crate::guard::sync(None)?;
+                } else {
+                    crate::guard::setup(req["remove"] == true)?;
+                }
                 Ok(Value::Null)
             }
             #[cfg(not(windows))]

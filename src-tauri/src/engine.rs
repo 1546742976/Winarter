@@ -54,6 +54,8 @@ pub struct Engine {
     last_notice: Option<Instant>,
     notice: u8,
     process_off: bool,
+    mixed_port: u16,
+    tun: Option<bool>,
 }
 fn runtime_stamp() -> Option<std::time::SystemTime> {
     storage::verge()
@@ -185,6 +187,11 @@ impl Engine {
     fn update(&mut self, api: &Controller, full: bool) -> Result<()> {
         if full {
             let config = api.get("/configs")?;
+            self.mixed_port = config["mixed-port"]
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok())
+                .unwrap_or(0);
+            self.tun = config["tun"]["enable"].as_bool();
             self.process_off = config["find-process-mode"] == "off";
             self.mode = config["mode"].as_str().unwrap_or_default().to_string();
             self.version = api.get("/version")?["version"]
@@ -389,6 +396,7 @@ impl Engine {
             .unwrap_or("");
         json!({
             "policy":self.db.policy, "rev":self.db.rev, "linked":self.db.link.is_some(),
+            "platform": std::env::consts::OS,
             "online":self.online, "applied":self.applied, "mode":self.mode, "version":self.version,
             "transport":self.api.as_ref().filter(|_| self.online).map(Controller::transport).unwrap_or_default(),
             "targets":self.names, "suggestion":suggestion, "processOff":self.process_off,
@@ -431,6 +439,15 @@ impl Engine {
         let op = req["op"].as_str().context("缺少操作")?;
         let rev = number(&req["rev"]);
         match op {
+            // The application monitor does not represent an open window. Never
+            // send it websites, connection metadata, targets or credentials.
+            "proxyState" => {
+                return Ok(json!({
+                    "rev": self.db.rev, "online":self.online, "applied":self.applied,
+                    "linked":self.db.link.is_some(), "processOff":self.process_off,
+                    "mixedPort":self.mixed_port, "tun":self.tun,
+                }))
+            }
             "state" => {
                 self.desktop = Some(Instant::now());
             }
@@ -667,6 +684,22 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_monitor_is_read_only_and_never_opens_desktop_history() {
+        let mut e = Engine {
+            mixed_port: 47831,
+            conns: vec![json!({"host":"private.test","id":"1"})],
+            names: vec!["private node".into()],
+            ..Default::default()
+        };
+        let reply = e.handle(json!({"op":"proxyState"})).unwrap();
+        assert_eq!(reply["mixedPort"], 47831);
+        assert!(!reply.to_string().contains("private"));
+        assert!(e.desktop.is_none());
+        e.observe_hosts();
+        assert!(e.history.is_empty());
+    }
 
     #[test]
     fn cleared_or_paused_hosts_do_not_reappear_from_held_connections() {
