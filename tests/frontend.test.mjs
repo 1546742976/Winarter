@@ -12,6 +12,12 @@ const text = buildSync({
 const model = await import(
   "data:text/javascript;base64," + Buffer.from(text).toString("base64")
 );
+test("Windows uses the rule list drag handler in both the release and the WebView2 test", () => {
+  for (const config of ["src-tauri/tauri.conf.json", "tests/webview.json"]) {
+    const main = JSON.parse(readFileSync(config, "utf8")).app.windows[0];
+    assert.equal(main.dragDropEnabled, false);
+  }
+});
 test("only host is stored", () => {
   assert.equal(
     model.normalizeSite("HTTPS://github.COM:443/path?key=ignored"),

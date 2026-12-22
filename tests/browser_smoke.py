@@ -157,6 +157,9 @@ if __name__ == '__main__':
         subprocess.run([HOST,'--ci-host','register'],check=True,timeout=10)
     try:
         browser_test(http)
+        if REAL_HOST and os.environ.get("WINARTER_FIREFOX_TEST") == "1":
+            from firefox_smoke import firefox_test
+            firefox_test(ROOT, HOME, PROXY, DIRECT)
     finally:
         http.shutdown()
         http.server_close()

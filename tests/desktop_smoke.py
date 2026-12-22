@@ -82,6 +82,14 @@ def test(home):
             button('一键修复').click()
             expect(page.get_by_role('dialog')).to_have_count(0)
             assert rpc({'op':'state'})['policy']['rules'][0]['domain']=='docs.github.com'
+            rows = page.locator('.ruleItem')
+            rows.first.locator('span').first.drag_to(rows.nth(1))
+            expect(page.get_by_text('发现 1 处规则冲突')).to_be_visible()
+            button('忽略并保存').click()
+            expect(page.get_by_text('被第 1 条覆盖')).to_be_visible()
+            button('一键修复 1 处冲突').click()
+            expect(page.get_by_text('被第 1 条覆盖')).to_have_count(0)
+            assert rpc({'op':'state'})['policy']['rules'][0]['domain']=='docs.github.com'
             shot('rules')
             rpc({'op':'extension','kind':'sync','browser':'chrome:test',
                  'tabs':['github.com','help.example.org','example.net']})

@@ -57,6 +57,27 @@ def smoke(tmp):
             assert 'private-path' not in raw
             assert json.loads(raw)['policy']['rules'][0]['domain'] == 'example.org'
             print('WebView2 → Tauri IPC → Rust worker → domain persisted')
+            page.get_by_role('button', name='添加网站').first.click()
+            dialog = page.get_by_role('dialog')
+            dialog.get_by_placeholder('github.com').fill('docs.example.org')
+            dialog.locator('select').first.select_option('direct')
+            dialog.get_by_role('button', name='保存到本地').click()
+            expect(dialog).to_have_count(0)
+            page.locator('nav').get_by_role('button', name='规则管理').click()
+            rows = page.locator('.ruleItem')
+            expect(rows).to_have_count(2)
+            expect(rows.first).to_contain_text('docs.example.org')
+            rows.first.locator('span').first.drag_to(rows.nth(1))
+            expect(dialog).to_contain_text('发现 1 处规则冲突')
+            dialog.get_by_role('button', name='忽略并保存').click()
+            expect(page.get_by_text('被第 1 条覆盖')).to_be_visible()
+            page.get_by_role('button', name='一键修复 1 处冲突').click()
+            expect(rows.first).to_contain_text('docs.example.org')
+            expect(page.get_by_text('被第 1 条覆盖')).to_have_count(0)
+            expect(page.get_by_label('排序方式')).to_have_value('manual')
+            saved = json.loads((home / 'data/state.json').read_text(encoding='utf-8'))
+            assert [r['action'] for r in saved['policy']['rules']] == ['direct','proxy']
+            print('WebView2 rule drag → ignore conflict → repair persisted')
             page.evaluate("void window.__TAURI_INTERNALS__.invoke('window_action',{action:'shutdown'})")
             proc.wait(8)
             assert proc.returncode == 0

@@ -613,7 +613,11 @@ export function RuleList() {
       host: string;
       rev: number;
     } | null>(null),
-    [drag, dragging] = useState(-1);
+    [drag, dragging] = useState<{
+      from: number;
+      to: number;
+      rev: number;
+    } | null>(null);
   const move = (from: number, to: number) => {
     if (from === to || from < 0 || to < 0 || to >= p.rules.length) return;
     const rules = [...p.rules];
@@ -673,17 +677,38 @@ export function RuleList() {
             const conflict = state.conflicts.find((c) => c.index === i);
             return (
               <div
-                className="ruleItem flex"
+                className={
+                  "ruleItem flex" +
+                  (drag && drag.to === i && drag.from !== i
+                    ? drag.from < i
+                      ? " insertAfter"
+                      : " insertBefore"
+                    : "")
+                }
                 key={r.id}
                 draggable={!query}
-                onDragStart={() => dragging(i)}
-                onDragOver={(e) => e.preventDefault()}
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("application/x-winarter-rule", r.id);
+                  dragging({ from: i, to: i, rev: state.rev });
+                }}
+                onDragOver={(e) => {
+                  if (!drag || query) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (drag.to !== i) dragging({ ...drag, to: i });
+                }}
                 onDrop={(e) => {
                   e.preventDefault();
-                  move(drag, i);
-                  dragging(-1);
+                  dragging(null);
+                  if (!drag || query) return;
+                  if (drag.rev !== state.rev) {
+                    tell("规则已更新，请重新拖拽");
+                    return;
+                  }
+                  move(drag.from, i);
                 }}
-                onDragEnd={() => dragging(-1)}
+                onDragEnd={() => dragging(null)}
               >
                 <span className="muted">⠿ {i + 1}</span>
                 <button className="text ruleName" onClick={() => edit(r)}>

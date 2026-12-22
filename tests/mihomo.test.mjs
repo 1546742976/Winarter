@@ -87,7 +87,7 @@ test(
       !process.env.MIHOMO && !existsSync(core)
         ? "Set MIHOMO to a core executable"
         : false,
-    timeout: 95000,
+    timeout: process.env.WINARTER_FIREFOX_TEST ? 180000 : 95000,
   },
   async (t) => {
     assert.ok(existsSync(core), "MIHOMO must name an existing executable");
@@ -193,6 +193,7 @@ test(
           ...names,
           "fail.test",
           "route.test",
+          "firefox.route.test",
           "sub.route.test",
           "docs.route.test",
         ].map((h) => [h, host]),
@@ -670,6 +671,7 @@ test(
               defaultProxy: "Route",
               rules: [
                 rule("a", "chrome.exe", "test", "direct"),
+                rule("f", "firefox.exe", "test", "direct"),
                 rule("b", "", "docs.route.test", "direct"),
                 rule("c", "", "guard.test", "proxy"),
                 rule("d", "", "docs.guard.test", "direct"),
@@ -698,7 +700,27 @@ test(
             for await (const line of createInterface({
               input: browser.stdout,
             })) {
-              if (line === "OFFLINE") {
+              if (line === "FIREFOX_TABS") {
+                let current = await rpc("state");
+                for (
+                  let retry = 0;
+                  retry < 20 && !current.tabs.includes("firefox.route.test");
+                  retry++
+                ) {
+                  await wait(300);
+                  current = await rpc("state");
+                }
+                assert.ok(
+                  current.tabs.includes("firefox.route.test"),
+                  "Firefox tab not shared",
+                );
+                const active = current.policy.rules.find(
+                  (r) => r.domain === "firefox.route.test",
+                );
+                assert.equal(active?.action, "proxy");
+                assert.equal(active.app, "firefox.exe");
+                browser.stdin.write("ok\n");
+              } else if (line === "OFFLINE") {
                 state = await rpc("state");
                 assert.equal(
                   state.policy.rules.filter((r) => r.domain === "route.test")

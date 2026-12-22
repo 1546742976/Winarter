@@ -333,10 +333,54 @@ pub fn discover() -> Vec<App> {
     list
 }
 pub fn connections(v: &Value) -> Vec<Value> {
-    v["connections"].as_array().into_iter().flatten().map(|c|{
- let m=&c["metadata"];
- let path=m["processPath"].as_str().filter(|s|!s.is_empty()).or(m["process"].as_str()).unwrap_or_default();
- let host=domain(m["host"].as_str().unwrap_or("")).unwrap_or_default();
- json!({"id":c["id"],"host":host,"app":path,"chain":c["chains"],"rule":c["rule"],"download":c["download"],"upload":c["upload"]})
- }).collect()
+    v["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let m = &c["metadata"];
+            let path = m["processPath"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or(m["process"].as_str())
+                .unwrap_or_default();
+            let host = domain(m["host"].as_str().unwrap_or("")).unwrap_or_default();
+            json!({
+                "id":c["id"], "host":host, "app":path, "chain":c["chains"],
+                "rule":c["rule"], "download":c["download"], "upload":c["upload"]
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifies_this_running_program_with_an_established_connection() {
+        use std::net::{TcpListener, TcpStream};
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let _client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let _accepted = server.accept().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_string_lossy();
+        assert!(discover()
+            .iter()
+            .any(|a| a.running && a.online && basename(&a.path).eq_ignore_ascii_case(&name)));
+    }
+
+    #[test]
+    fn connections_only_expose_the_fields_needed_for_routing() {
+        let result = connections(&json!({"connections": [{
+            "id":"1", "metadata":{"host":"https://SITE.test/private-path?secret",
+            "destinationIP":"private-ip","process":"app", "processPath":"/opt/programs/app"},
+            "private-token":"example"
+        },{"id":"2","metadata":{"host":"192.0.2.12","process":"other"}}]}));
+        assert_eq!(result[0]["host"], "site.test");
+        assert_eq!(result[0]["app"], "/opt/programs/app");
+        assert_eq!(result[1]["host"], "");
+        assert_eq!(result[1]["app"], "other");
+        assert!(!serde_json::to_string(&result).unwrap().contains("private"));
+    }
 }

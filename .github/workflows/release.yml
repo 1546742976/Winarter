@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   acceptance:
-    name: Chromium and Mihomo on Windows
+    name: Chromium, Firefox and Mihomo on Windows
     runs-on: windows-latest
     timeout-minutes: 40
     env:
@@ -44,7 +44,7 @@ jobs:
           $exe = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.exe' -Recurse)
           if ($exe.Length -ne 1) { throw 'Expected one test core' }
           "MIHOMO=$($exe[0].FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          python -m pip install --disable-pip-version-check playwright==1.62.0
+          python -m pip install --disable-pip-version-check playwright==1.62.0 selenium==4.40.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m playwright install chromium
       - name: Build isolated debug worker and desktop
@@ -53,11 +53,14 @@ jobs:
           $env:TAURI_CONFIG=Get-Content -Raw tests/webview.json
           cargo build --locked --manifest-path src-tauri/Cargo.toml --bins --example winarter-rules --features tauri/custom-protocol
       - run: python tests/desktop_smoke.py
+      - name: Exercise drag and drop in the actual Windows desktop
+        run: python tests/webview_smoke.py
       - name: Verify named pipe, actual registered browser extension and recovery
         run: node --test tests/mihomo.test.mjs
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
           WINARTER_BROWSER_TEST: '1'
+          WINARTER_FIREFOX_TEST: '1'
       - name: Verify authenticated HTTP controller
         run: node --test tests/mihomo.test.mjs
         env:

@@ -11,7 +11,7 @@
 
 ## GitHub 如何发布
 
-[工作流](../.github/workflows/release.yml)在主分支收到新版本时检查三个系统和 Chromium 集成测试。五个安装包必须全部通过检查，才会自动打上带说明的版本标签并创建 Release。已有的版本标签不会被移到另一个提交。日常提交不必升版本号。
+[工作流](../.github/workflows/release.yml)在主分支收到新版本时检查三个系统、Windows 桌面、Mihomo、Chromium 和 Firefox。五个安装包必须全部通过检查，才会自动打上带说明的版本标签并创建 Release。已有的版本标签不会被移到另一个提交。日常提交不必升版本号。
 
 | 产物后缀 | 构建检查 |
 | --- | --- |

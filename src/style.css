@@ -717,9 +717,18 @@ dd {
   padding: 12px 3px;
   border-bottom: 1px solid var(--line);
 }
+.ruleItem.insertBefore {
+  box-shadow: inset 0 2px #ddd;
+}
+.ruleItem.insertAfter {
+  box-shadow: inset 0 -2px #ddd;
+}
 .ruleItem > span:first-child {
-  cursor: grab;
+  user-select: none;
   min-width: 38px;
+}
+.ruleItem[draggable="true"] > span:first-child {
+  cursor: grab;
 }
 .ruleItem .ruleName {
   flex: 1;
