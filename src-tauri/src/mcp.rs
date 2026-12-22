@@ -291,11 +291,10 @@ pub fn stdio() -> Result<()> {
     serve(std::io::stdin().lock(), std::io::stdout().lock())
 }
 
-// Use the exact frontend binary as an MCP client would. No local HTTP service,
-// installed AI client, shell or global configuration is needed for this test.
-pub fn check() -> Result<Value> {
-    use std::process::Stdio;
-    let mut child = broker::hidden(std::env::current_exe()?)
+// Called only after verifying the installed command against this build.
+pub(crate) fn check(command: &std::path::Path) -> Result<Value> {
+    use std::{process::Stdio, time::Duration};
+    let mut child = broker::hidden(command)
         .arg("--mcp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -306,6 +305,9 @@ pub fn check() -> Result<Value> {
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":NAMES[0],"arguments":{}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":NAMES[1],"arguments":{}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":NAMES[2],"arguments":{"domain":"mcp-check.invalid"}}}),
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":NAMES[3],"arguments":{"kind":"website","items":["mcp-check.invalid"]}}}),
     ];
     let sent = (|| -> Result<()> {
         let mut input = child
@@ -317,22 +319,59 @@ pub fn check() -> Result<Value> {
         }
         Ok(())
     })();
-    let out = child.wait_with_output()?;
+    let output = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("无法读取 MCP 响应"))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut data = Vec::new();
+        let result = output
+            .take(MAX_MESSAGE)
+            .read_to_end(&mut data)
+            .map(|_| data);
+        let _ = tx.send(result);
+    });
+    let response = rx.recv_timeout(Duration::from_secs(10));
+    if response.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
     sent?;
-    ensure!(out.status.success(), "MCP 进程未正常退出");
-    let messages = serde_json::Deserializer::from_slice(&out.stdout)
+    let data = response.map_err(|_| anyhow::anyhow!("MCP 检测超时"))??;
+    ensure!(status.success(), "MCP 进程未正常退出");
+    let messages = serde_json::Deserializer::from_slice(&data)
         .into_iter::<Value>()
         .collect::<std::result::Result<Vec<_>, _>>()?;
     ensure!(
-        messages.len() == 3
+        messages.len() == NAMES.len() + 2
+            && messages.iter().enumerate().all(|(i, m)| m["id"] == (i + 1))
+            && messages[0]["result"]["serverInfo"]["name"] == "winarter"
             && messages[0]["result"]["serverInfo"]["version"] == VERSION
             && messages[1]["result"]["tools"]
                 .as_array()
-                .is_some_and(|v| v.len() == NAMES.len())
-            && messages[2]["result"]["structuredContent"]["running"].is_boolean(),
+                .is_some_and(|v| v.len() == NAMES.len()
+                    && NAMES
+                        .iter()
+                        .all(|name| v.iter().any(|tool| tool["name"] == *name
+                            && tool["annotations"]["readOnlyHint"] == true))),
         "MCP 握手失败"
     );
-    Ok(
-        json!({"version":VERSION,"count":NAMES.len(),"running":messages[2]["result"]["structuredContent"]["running"]}),
-    )
+    for (name, message) in NAMES.iter().zip(&messages[2..]) {
+        ensure!(
+            message["result"]["isError"] != true
+                && message["result"]["structuredContent"].is_object(),
+            "MCP 工具 {name} 调用失败"
+        );
+    }
+    let status = &messages[2]["result"]["structuredContent"];
+    ensure!(
+        status["version"] == VERSION
+            && status["running"].is_boolean()
+            && messages[3]["result"]["structuredContent"]["total"].is_u64()
+            && messages[4]["result"]["structuredContent"]["direction"].is_string()
+            && messages[5]["result"]["structuredContent"]["directions"][0].is_string(),
+        "MCP 查询结果不完整"
+    );
+    Ok(json!({"version":VERSION,"count":NAMES.len(),"running":status["running"]}))
 }

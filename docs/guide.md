@@ -8,9 +8,9 @@
 
 | 系统 | 命令 |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\Winarter-0.1.4-windows-x64.exe -Algorithm SHA256` |
-| macOS 终端 | `shasum -a 256 Winarter-0.1.4-macos-universal.dmg` |
-| Linux 终端 | `sha256sum Winarter-0.1.4-linux-x64.AppImage` |
+| Windows PowerShell | `Get-FileHash .\Winarter-0.1.5-windows-x64.exe -Algorithm SHA256` |
+| macOS 终端 | `shasum -a 256 Winarter-0.1.5-macos-universal.dmg` |
+| Linux 终端 | `sha256sum Winarter-0.1.5-linux-x64.AppImage` |
 
 校验值用于核对下载内容。如果系统安全策略禁止安装未签名或未公证的应用，请使用组织允许的安装方式。
 
@@ -85,16 +85,22 @@ Winarter 综合程序名、安装记录和运行文件的产品信息识别加�
 
 ## 连接 MCP 客户端
 
-1. 打开「设置 → MCP 服务」，点「检测 MCP 连接」。程序会启动一次本机子进程，实际完成握手、列举工具和查询后台状态。检测本身不会更改其他客户端的配置。
-2. 展开连接说明，选择 Codex 的 TOML 或其他客户端的 JSON 格式，复制后合并到客户端配置中。程序自动填入本机路径。不要覆盖其他服务。
-3. 重新载入客户端后调用 `winarter_status`。出现 `running: true` 代表 Winarter 后台可用。`online`、`linked`、`applied` 分别表示内核在线、已经接入和规则已加载。
+MCP 是内置的可选组件。全新安装 Winarter 时不会安装独立连接器、启动 MCP 进程或修改任何 AI 客户端配置。
 
-也可用以下命令注册，替换为实际程序路径。Windows 升级或卸载前，先让客户端断开正在使用该程序的 MCP 会话。
+1. 打开「设置 → MCP 服务」，点「安装 MCP 服务」。Winarter 会从本机安装独立连接器，自动握手并调用四个工具。匹配和分类使用本地测试域名，不会访问网站。以后也可点「检测 MCP 连接」复查。
+2. 展开「连接 Codex 或其他 MCP 客户端」，选 TOML 或 JSON，复制并合并到客户端配置。已有 `winarter` 条目时，把原来的主程序路径或带版本号的旧路径换成这里的固定路径，保留 `--mcp` 参数和其他服务。只需配置一次。
+3. 让客户端重新连接并调用 `winarter_status`。确认 `version` 与 Winarter 一致。`running: true` 代表后台可用，`online`、`linked`、`applied` 分别表示内核在线、已经接入和规则已加载。
+
+Windows 用户也可以在安装组件后用 PowerShell 注册到 Codex。
 
 ```powershell
-codex mcp add winarter -- "C:\Apps\Winarter\winarter.exe" --mcp
+codex mcp add winarter -- "$env:LOCALAPPDATA\Winarter\MCP\winarter-mcp.exe" --mcp
 codex mcp get winarter
 ```
+
+**升级**时，Windows 安装程序会同步已安装的 WinarterGuard 和 MCP。便携版、macOS 和 Linux 会在启动新版桌面程序时同步 MCP。已有会话可以继续使用旧版本，断开并重新连接即可切到新版。若同步失败，关闭占用该文件的客户端，在设置中点「更新 MCP 服务」或「修复 MCP 服务」。
+
+**卸载**时，先断开 MCP 会话并移除客户端的 `winarter` 配置，再到设置点「卸载 MCP 服务」。后续升级会保留该选择，应用规则和保护服务不受影响。Windows 完整卸载 Winarter 时也会清理受管理的连接器。手动复制到其他目录的旧文件由你自行管理。
 
 | 工具 | 用法 |
 | --- | --- |

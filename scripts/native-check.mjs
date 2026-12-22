@@ -2,7 +2,10 @@
 // registering a browser on the clean runner.
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+const version = JSON.parse(readFileSync("package.json", "utf8")).version;
 const bytes = Buffer.from(
   JSON.stringify({ kind: "get", domain: "example.org", browser: "chrome:ci" }),
 );
@@ -55,6 +58,45 @@ const replies = execFileSync(resolve(process.argv[2]), ["--mcp"], {
   .map((line) => JSON.parse(line));
 assert.equal(replies.length, 3);
 assert.equal(replies[0].result.serverInfo.name, "winarter");
+assert.equal(replies[0].result.serverInfo.version, version);
 assert.equal(replies[1].result.tools.length, 4);
 assert.equal(typeof replies[2].result.structuredContent.running, "boolean");
 console.log("Packaged MCP handshake, tool discovery and status passed");
+
+// Windows has its own disposable NSIS runner. Never use a real user data
+// directory for the optional component test on Linux or macOS.
+if (["linux", "darwin"].includes(process.platform)) {
+  const home = mkdtempSync(join(tmpdir(), "winarter-mcp-"));
+  const data = join(
+    home,
+    process.platform === "darwin" ? "Library/Application Support" : "data",
+  );
+  const dir = join(data, "Winarter", "MCP");
+  const command = join(dir, "winarter-mcp");
+  const manage = (arg) => {
+    const out = execFileSync(resolve(process.argv[2]), [arg], {
+      encoding: "utf8",
+      timeout: 45000,
+      env: { ...process.env, HOME: home, XDG_DATA_HOME: data },
+    });
+    return out.trim() && JSON.parse(out);
+  };
+  try {
+    manage("--sync-mcp");
+    assert.ok(!existsSync(dir));
+    assert.deepEqual(manage("--install-mcp"), { version, command });
+    assert.deepEqual(manage("--check-mcp"), {
+      version,
+      count: 4,
+      running: false,
+    });
+    manage("--remove-mcp");
+    manage("--sync-mcp");
+    assert.ok(!existsSync(command) && !existsSync(join(dir, "installed.json")));
+    console.log(
+      "Optional packaged MCP install, independent handshake and opt-out passed",
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}

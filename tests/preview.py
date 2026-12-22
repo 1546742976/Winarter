@@ -43,6 +43,7 @@ if(location.search==="?games"){
 window.__TAURI_INTERNALS__={invoke:async(c,{req})=>{
     if(req.op==='apps')return apps;
     if(req.op==='options')return {autostart:false,verge:true,platform:"windows"};
+    if(req.op==='mcpStatus')return {};
     const i=Math.min(tick++,59);
     return {...extra,policy,applied:true,online:true,linked:true,mode:'rule',version:'v1.19.35',guard:'保护待命 · 4 个应用',
     targets:['自动选择'],rev:1,warnings:[],fault:'',speed:[rates[i]*1048576,i===59?2023750:rates[Math.round(i*.55)]*(1.65+Math.sin(i)*.3)*1048576/10],

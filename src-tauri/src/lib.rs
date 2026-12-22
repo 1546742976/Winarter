@@ -7,6 +7,7 @@ pub mod games;
 pub mod guard;
 pub mod http;
 pub mod mcp;
+pub mod mcp_install;
 pub mod platform;
 pub mod rules;
 #[cfg(any(target_os = "macos", test))]

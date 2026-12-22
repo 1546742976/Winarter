@@ -17,6 +17,7 @@ npm run tauri -- dev
 | `src/` | 仪表盘、规则列表与详情、网络监控、保护和设置 |
 | `src/sites.ts`、`src/catalog.ts` | 离线站点名、可注册域名、规则继承、应用与网站的列表归组和排序 |
 | `src-tauri/src/mcp.rs` | 本机 MCP 标准输入输出、只读工具白名单和连接自测 |
+| `src-tauri/src/mcp_install.rs` | 可选连接器的安装记录、版本同步、文件核对和卸载 |
 | `src-tauri/src/rules.rs` | 规范化、匹配、排序、冲突分析、回退及导出 |
 | `src-tauri/src/verge.rs` | 当前订阅检查、脚本拼接、备份、热加载和失败回滚 |
 | `src-tauri/src/engine.rs` | 规则版本、运行状态、连接快照、历史和扩展操作 |
@@ -46,9 +47,15 @@ Windows 运行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --exampl
 - 仅桌面允许绑定或打开加速器。用 [IShellLinkW](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ishelllinkw) 读取快捷方式，校验目标和参数摘要后才通过 [ShellExecuteW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecutew) 打开已安装主程序。浏览器与 MCP 不提供此入口。
 - `tests/desktop_smoke.py` 对接隔离的 Rust 后台，模拟游戏库、客户端响应和连接数据。`tests/game-relay.mjs` 只在 GitHub Windows 验收机运行，通过两组独立测试进程和真实 Mihomo 验证转接、优先级、端口更换和退出恢复。第三方客户端的真实操作仍须单独核对。
 
+## 可选 MCP 组件
+
+- 设置页通过桌面 IPC 执行 `mcpStatus`、`mcpInstall`、`mcpCheck` 和 `mcpRemove`。只有用户主动安装才会创建 `MCP/installed.json` 和固定命令 `MCP/winarter-mcp`（Windows 带 `.exe`）。浏览器和四个 MCP 工具都不能安装或卸载组件。
+- Windows 安装包运行 `--sync-guard` 和 `--sync-mcp`。桌面启动也会同步已安装的连接器。保留 `--mcp` 供已有客户端显式调用，执行时不安装组件。切换版本时先校验新文件，再替换固定命令。旧会话退出后，下次同步可清理仍被占用的旧文件。
+- 调试构建用临时 `WINARTER_TEST_ROOT` 隔离数据。可执行 `--mcp-status`、`--install-mcp`、`--check-mcp`、`--remove-mcp` 重现设置页操作。正式构建忽略这个测试变量。
+
 ## 隔离测试
 
-运行 `node --test tests/catalog.test.mjs` 验证主域名、托管站点隔离、例外、服务归组和安装日期排序。生成调试版可执行程序后，运行 `node --test tests/mcp.test.mjs`。测试用临时规则库检查 MCP 握手、无后台查询、错误消息恢复、批量分类和敏感信息隔离。发布检查还会对安装包内的程序执行 MCP 握手和状态查询。
+运行 `node --test tests/catalog.test.mjs` 验证主域名、托管站点隔离、例外、服务归组和安装日期排序。生成调试版可执行程序后，运行 `node --test tests/mcp.test.mjs`。测试用临时规则库检查可选安装、更新、修复、卸载、MCP 握手、无后台查询、错误消息恢复、批量分类和敏感信息隔离。发版时还会验证 Windows 安装、保留旧连接的升级，以及 macOS 和 Linux 包内的独立连接器。
 
 使用临时目录的调试构建，不连接开发者的真实订阅。以下示例使用 Windows PowerShell，在仓库根目录运行。将 `MIHOMO` 指向本机可执行文件。测试只创建临时订阅和回环代理出口，不要求提供账号、订阅 URL 或 Clash 控制密钥。缺少内核时通用的 `npm test` 会显示该项跳过。
 

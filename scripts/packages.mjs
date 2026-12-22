@@ -3,6 +3,7 @@ import {
   readdirSync,
   statSync,
   copyFileSync,
+  writeFileSync,
   mkdirSync,
   mkdtempSync,
   rmdirSync,
@@ -163,6 +164,30 @@ if (cmd === "version") {
       execFileSync("rpm", ["-qp", input], { stdio: "inherit" });
     if (ext === "deb")
       execFileSync("dpkg-deb", ["--info", input], { stdio: "inherit" });
+    if (ext === "deb" || ext === "rpm") {
+      const dir = mkdtempSync(join(tmpdir(), "winarter-pkg-"));
+      try {
+        const exe = join(dir, "usr/bin/winarter");
+        if (ext === "deb") {
+          execFileSync("dpkg-deb", ["--extract", input, dir]);
+        } else {
+          const maxBuffer = 256 * 1024 * 1024;
+          const archive = execFileSync("rpm2cpio", [input], { maxBuffer });
+          const program = execFileSync(
+            "cpio",
+            ["-i", "--quiet", "--to-stdout", "*/bin/winarter"],
+            { input: archive, maxBuffer },
+          );
+          mkdirSync(join(dir, "usr/bin"), { recursive: true });
+          writeFileSync(exe, program, { mode: 0o700 });
+        }
+        execFileSync(process.execPath, ["scripts/native-check.mjs", exe], {
+          stdio: "inherit",
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
     copyFileSync(input, out);
   }
   // Never reuse release bundles restored from a build cache.

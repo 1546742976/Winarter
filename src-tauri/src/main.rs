@@ -6,7 +6,11 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Manager,
 };
-use winarter::{broker, platform, storage};
+use winarter::{
+    broker,
+    mcp_install::{self, Action},
+    platform, storage,
+};
 static CLOSING: AtomicBool = AtomicBool::new(false);
 #[tauri::command]
 async fn rpc(req: Value, app: tauri::AppHandle) -> Result<Value, String> {
@@ -62,6 +66,17 @@ fn main() -> anyhow::Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
     match args.get(1).map(String::as_str) {
         Some("--mcp") => return winarter::mcp::stdio(),
+        Some("--sync-mcp") => return mcp_install::run(Action::Sync).map(drop),
+        Some("--install-mcp" | "--remove-mcp" | "--check-mcp" | "--mcp-status") => {
+            let action = match args[1].as_str() {
+                "--install-mcp" => Action::Install,
+                "--remove-mcp" => Action::Remove,
+                "--check-mcp" => Action::Check,
+                _ => Action::Status,
+            };
+            println!("{}", mcp_install::run(action)?);
+            return Ok(());
+        }
         #[cfg(all(debug_assertions, windows))]
         Some("--ci-host")
             if std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
@@ -98,15 +113,16 @@ fn main() -> anyhow::Result<()> {
         }
         Some("--cleanup") => {
             let _ = broker::call(&json!({"op":"shutdown"}));
+            let mcp = mcp_install::run(Action::Remove).map(drop);
             #[cfg(debug_assertions)]
             if std::env::var_os("WINARTER_TEST_ROOT").is_some() {
-                return Ok(());
+                return mcp;
             }
             let _ = platform::register(false);
             let _ = platform::autostart(Some(false));
             #[cfg(windows)]
             winarter::app_proxy::cleanup()?;
-            return Ok(());
+            return mcp;
         }
         _ => {}
     }
@@ -116,6 +132,13 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     };
     let _ = broker::start();
+    // Also covers portable installs, AppImage and macOS bundle replacement.
+    if !cfg!(debug_assertions) || std::env::var_os("WINARTER_TEST_ROOT").is_some() {
+        if let Err(err) = mcp_install::run(Action::Sync) {
+            eprintln!("MCP 组件未同步，请在设置中重试（{err}）");
+            platform::notify_status("MCP 组件未同步，请在设置中重试。");
+        }
+    }
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![rpc, window_action])
         .setup(move |app| {

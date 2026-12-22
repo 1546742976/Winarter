@@ -49,6 +49,12 @@ def test(home):
                     for i,n in enumerate(['Steam','Chrome','Telegram','微信','VS Code','Edge'])]+helpers
         if obj['op']=='options':
             return {"platform":"windows","autostart":False,"verge":False, "guardVersion":"0.1.0"}
+        commands={'mcpStatus':'--mcp-status','mcpInstall':'--install-mcp',
+                  'mcpCheck':'--check-mcp','mcpRemove':'--remove-mcp'}
+        if obj['op'] in commands:
+            return json.loads(subprocess.check_output(
+                [EXE,commands[obj['op']]],env={**os.environ,'WINARTER_TEST_ROOT':str(home)},
+                timeout=18,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))
         if obj['op']=='appProxy':
             assert obj['action'] in ('configure','check')
             s = rpc({'op':'state'})
@@ -319,6 +325,28 @@ def test(home):
             expect(page.locator('.gameHint')).to_contain_text('古怪加速器')
             print('Game library, auto selection, client switching, shortcuts, flow filter and port ownership passed')
             tab('设置')
+            connector = home/'data'/'MCP'/('winarter-mcp.exe' if os.name=='nt' else 'winarter-mcp')
+            expect(button('安装 MCP 服务')).to_be_enabled()
+            assert not connector.parent.exists()
+            expect(page.locator('.mcpSetup')).to_have_count(0)
+            button('安装 MCP 服务').click()
+            success = '4 个工具 · 已连接后台'
+            expect(page.locator('.mcpStatus')).to_contain_text(success,timeout=18000)
+            assert connector.is_file()
+            page.locator('.mcpSetup summary').click()
+            expect(page.locator('.mcpSetup pre')).to_contain_text('winarter-mcp')
+            page.get_by_label('MCP 配置格式').select_option('json')
+            settings = json.loads(page.locator('.mcpSetup pre').inner_text())['mcpServers']['winarter']
+            assert settings == dict(command=str(connector),args=['--mcp'])
+            button('检测 MCP 连接').click()
+            expect(page.locator('.mcpStatus')).to_contain_text(success,timeout=18000)
+            tab('网络概览')
+            tab('设置')
+            button('卸载 MCP 服务').click()
+            button('确认卸载').click()
+            expect(button('安装 MCP 服务')).to_be_enabled(timeout=10000)
+            assert not connector.exists() and not (connector.parent/'installed.json').exists()
+            print('Optional MCP install, independent connector, status, config and uninstall passed')
             button('暂停记录').click()
             expect(button('继续记录')).to_be_attached()
             button('继续记录').click()

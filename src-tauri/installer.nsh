@@ -20,6 +20,15 @@
     MessageBox MB_ICONEXCLAMATION|MB_OK "Winarter 已安装，保护服务未同步。请在「安全保护」中重试更新服务。 / Winarter installed. Retry the Guard update in Protection." /SD IDOK
     SetErrorLevel 2
   ${EndIf}
+  ; The per-user connector is opt-in. Never create it on a fresh install.
+  nsExec::ExecToStack '"$INSTDIR\winarter.exe" --sync-mcp'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    DetailPrint "Winarter MCP update pending ($0)"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "MCP 服务未同步，请在设置中重试更新。 / Retry the MCP update in Settings." /SD IDOK
+    SetErrorLevel 2
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

@@ -36,12 +36,15 @@ function Setting({
     </div>
   );
 }
-function McpSettings({ command }: { command?: string }) {
-  const { say, tell } = useApp();
-  const [checking, setChecking] = useState(false);
+type McpState = { version?: string; command?: string | null };
+function McpSettings() {
+  const { confirm, tell } = useApp();
+  const [state, setState] = useState<McpState>();
+  const [busy, setBusy] = useState("");
   const [result, status] = useState("");
   const [format, setFormat] = useState("codex");
-  const path = command || "";
+  const path = state?.command;
+  const installed = !!state?.version;
   const config =
     format === "codex"
       ? "[mcp_servers.winarter]\ncommand = " +
@@ -52,10 +55,22 @@ function McpSettings({ command }: { command?: string }) {
           null,
           2,
         );
-  async function check() {
-    setChecking(true);
+  async function operate(
+    op: "mcpStatus" | "mcpInstall" | "mcpRemove" | "mcpCheck",
+  ) {
+    setBusy(op);
     status("");
     try {
+      if (op !== "mcpCheck") {
+        const next = await rpc<McpState>(op);
+        setState(next);
+        if (op === "mcpRemove") {
+          status("已卸载。再次安装前，请在客户端停用旧配置。");
+          return;
+        }
+        if (op === "mcpStatus" || !next.command) return;
+        setBusy("mcpCheck");
+      }
       const info = await rpc<{
         version: string;
         count: number;
@@ -70,62 +85,117 @@ function McpSettings({ command }: { command?: string }) {
           (info.running ? "已连接后台" : "后台未运行"),
       );
     } catch (e) {
-      status("MCP 检测失败");
-      say(e);
+      status(String(e));
+      if (op !== "mcpStatus") {
+        setState(await rpc<McpState>("mcpStatus").catch(() => undefined));
+      }
     } finally {
-      setChecking(false);
+      setBusy("");
     }
   }
+  useEffect(() => {
+    void operate("mcpStatus");
+  }, []);
+  const title = !state
+    ? busy || !result
+      ? "正在检查安装状态…"
+      : "无法读取安装状态"
+    : !installed
+      ? "未安装"
+      : "v" + state.version + (path ? " · 已安装" : " · 需要更新或修复");
   return (
     <>
       <h2 className="sectionTitle">MCP 服务</h2>
       <section className="panel settings">
         <Setting
-          name="本机只读连接"
-          description="通过标准输入输出查询连接状态、统计规则、测试匹配或批量分类。由客户端按需启动，无需开放端口。"
+          name={"本机只读连接 · " + title}
+          description={
+            installed
+              ? "由客户端按需启动，随 Winarter 更新。升级后重新连接客户端即可使用新版本。"
+              : "可选组件，已内置。安装后可查询连接状态、统计规则、测试匹配和批量分类。无需下载，不会自动配置客户端。"
+          }
         >
-          <button disabled={checking || !path} onClick={check}>
-            {checking ? "握手中…" : "检测 MCP 连接"}
-          </button>
+          {!state ? (
+            !busy &&
+            result && (
+              <button onClick={() => operate("mcpStatus")}>重试检测</button>
+            )
+          ) : path ? (
+            <button disabled={!!busy} onClick={() => operate("mcpCheck")}>
+              {busy === "mcpCheck" ? "握手中…" : "检测 MCP 连接"}
+            </button>
+          ) : (
+            <button
+              className="primary"
+              disabled={!!busy}
+              onClick={() => operate("mcpInstall")}
+            >
+              {busy === "mcpInstall"
+                ? "正在安装…"
+                : !installed
+                  ? "安装 MCP 服务"
+                  : state.version === pkg.version
+                    ? "修复 MCP 服务"
+                    : "更新 MCP 服务"}
+            </button>
+          )}
+          {installed && (
+            <button
+              disabled={!!busy}
+              onClick={() =>
+                confirm(
+                  "卸载 MCP 服务？",
+                  "客户端将无法再建立新连接。请在客户端断开已有会话并移除对应配置。分流规则和系统保护会保留。",
+                  "确认卸载",
+                  () => void operate("mcpRemove"),
+                )
+              }
+            >
+              {busy === "mcpRemove" ? "正在卸载…" : "卸载 MCP 服务"}
+            </button>
+          )}
         </Setting>
         {result && (
           <p className="mcpStatus" role="status">
             {result}
           </p>
         )}
-        <details className="mcpSetup">
-          <summary>连接 Codex 或其他 MCP 客户端</summary>
-          <div className="flex">
-            <select
-              aria-label="MCP 配置格式"
-              value={format}
-              onChange={(e) => setFormat(e.target.value)}
-            >
-              <option value="codex">Codex · TOML</option>
-              <option value="json">通用 · JSON</option>
-            </select>
-            <button
-              disabled={!path}
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(config);
-                  tell("已复制 MCP 配置");
-                } catch {
-                  tell("请选中下方配置复制");
-                }
-              }}
-            >
-              复制配置
-            </button>
-          </div>
-          <pre>{path ? config : "正在定位 Winarter…"}</pre>
-          <p>
-            将配置合并到
-            {format === "codex" ? " Codex 的 config.toml" : "客户端的 MCP 配置"}
-            ，保留原有服务。重启客户端后可调用
-            winarter_status。检测只验证本机服务，不会修改客户端设置。
-          </p>
-        </details>
+        {path && (
+          <details className="mcpSetup">
+            <summary>连接 Codex 或其他 MCP 客户端</summary>
+            <div className="flex">
+              <select
+                aria-label="MCP 配置格式"
+                value={format}
+                onChange={(e) => setFormat(e.target.value)}
+              >
+                <option value="codex">Codex · TOML</option>
+                <option value="json">通用 · JSON</option>
+              </select>
+              <button
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(config);
+                    tell("已复制 MCP 配置");
+                  } catch {
+                    tell("请选中下方配置复制");
+                  }
+                }}
+              >
+                复制配置
+              </button>
+            </div>
+            <pre>{config}</pre>
+            <p>
+              将配置合并到
+              {format === "codex"
+                ? " Codex 的 config.toml"
+                : "客户端的 MCP 配置"}
+              ，保留原有服务。如果已有 winarter 条目，替换其中的启动路径即可。
+              重新连接后调用 winarter_status 验证。此处检测只验证本机连接器。
+            </p>
+          </details>
+        )}
       </section>
     </>
   );
@@ -154,7 +224,6 @@ export function Options({ guard }: { guard: boolean }) {
     verge: false,
     platform: "",
     guardVersion: null as string | null,
-    mcpCommand: "",
   });
   const loadOptions = () =>
     rpc<typeof system>("options").then(setSystem).catch(say);
@@ -429,7 +498,7 @@ export function Options({ guard }: { guard: boolean }) {
           </button>
         </Setting>
       </section>
-      <McpSettings command={system.mcpCommand} />
+      <McpSettings />
       <h2 className="sectionTitle">浏览器扩展</h2>
       <section className="panel settings">
         {system.platform === "macos" && (

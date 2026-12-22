@@ -93,10 +93,19 @@ async function test() {
       query(".ruleItem").textContent.includes("docs.example.org"),
   );
   await tab("设置");
+  await click("安装 MCP 服务");
+  await until(() =>
+    query(".mcpStatus")?.textContent.includes("4 个工具 · 已连接后台"),
+  );
+  if (!query(".mcpSetup pre")?.textContent.includes("winarter-mcp.exe"))
+    throw Error("MCP configuration does not use the independent connector");
   await click("检测 MCP 连接");
   await until(() =>
     query(".mcpStatus")?.textContent.includes("4 个工具 · 已连接后台"),
   );
+  await click("卸载 MCP 服务");
+  await click("确认卸载");
+  await until(() => button("安装 MCP 服务"));
   await click("暂停记录");
   await until(() => button("继续记录"));
 }

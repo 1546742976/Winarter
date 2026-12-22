@@ -5,6 +5,9 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 $folder = Join-Path $env:RUNNER_TEMP 'WinarterTest'
 $source = Join-Path $folder 'winarter.exe'
+$mcp = Join-Path $env:LOCALAPPDATA 'Winarter\MCP'
+$connector = Join-Path $mcp 'winarter-mcp.exe'
+$receipt = Join-Path $mcp 'installed.json'
 $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $client = 'HKCU:\Software\Winarter\Guard'
 $server = 'HKLM:\Software\Winarter\Guard'
@@ -45,13 +48,42 @@ function Test-GitHubConnection([string]$ProbePath, [bool]$Expected) {
     if ($Expected -and $proc.ExitCode -ne 0) { throw "Connectivity control failed ($($proc.ExitCode))" }
     if (!$Expected -and $proc.ExitCode -notin 7,28) { throw "Expected a blocked connection, got $($proc.ExitCode)" }
 }
-# Start from the last released installer, with its Guard running.
-$legacy = Join-Path $env:RUNNER_TEMP 'winarter-0.1.3-setup.exe'
-Invoke-WebRequest -Uri 'https://github.com/1546742976/Winarter/releases/download/v0.1.3/Winarter-0.1.3-windows-x64.exe' -OutFile $legacy -MaximumRetryCount 3
-if ((Get-FileHash -LiteralPath $legacy).Hash -ne '3586022F8865D1E1F2CC6F4214B6A748CE4D83EA1882A971CB5220460DC11BE9') { throw 'Unexpected legacy installer' }
+function Test-McpImage([string]$Digest) {
+    $metadata = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+    if ((Get-FileHash -LiteralPath $connector).Hash -ne $Digest -or $metadata.sha256 -ne $Digest -or
+        $metadata.version -ne (Get-Item -LiteralPath $source).VersionInfo.ProductVersion) { throw 'Independent connector is out of sync' }
+    Invoke-TestInstaller $source @('--check-mcp')
+    node scripts/native-check.mjs $connector
+    if ($LASTEXITCODE -ne 0) { throw 'Independent MCP connection failed' }
+}
+function Remove-TestApp {
+    Invoke-TestInstaller (Join-Path $folder 'uninstall.exe') @('/S')
+    for ($i=0; $i -lt 40 -and (Test-Path -LiteralPath $source); $i++) { Start-Sleep -Milliseconds 500 }
+    if (Test-Path -LiteralPath $source) { throw 'Application still installed' }
+    if ((Test-Path -LiteralPath $connector) -or (Test-Path -LiteralPath $receipt)) { throw 'Uninstall left MCP active' }
+}
+# The real installer must not create the connector, even on first install.
+if (Test-Path -LiteralPath $mcp) { throw 'Clean MCP data directory required' }
+Invoke-TestInstaller $installer.FullName @('/S', "/D=$folder")
+if (Test-Path -LiteralPath $mcp) { throw 'MCP was preinstalled' }
+Invoke-TestInstaller $source @('--install-mcp')
+Test-McpImage (Get-FileHash -LiteralPath $source).Hash
+Invoke-TestInstaller $source @('--remove-mcp')
+Invoke-TestInstaller $source @('--sync-mcp')
+if ((Test-Path -LiteralPath $connector) -or (Test-Path -LiteralPath $receipt)) { throw 'Update reinstalled MCP' }
+Remove-TestApp
+Write-Host 'Fresh install skipped MCP. Explicit install, handshake, removal and opt-out passed.'
+
+# Start from the last released installer with an opted-in connector and Guard.
+$legacy = Join-Path $env:RUNNER_TEMP 'winarter-0.1.4-setup.exe'
+Invoke-WebRequest -Uri 'https://github.com/1546742976/Winarter/releases/download/v0.1.4/Winarter-0.1.4-windows-x64.exe' -OutFile $legacy -MaximumRetryCount 3
+if ((Get-FileHash -LiteralPath $legacy).Hash -ne '96D4801A99BCE5E1A3B86C8C9021821A9AA67238A5627FD72509AD0AEC46BD52') { throw 'Unexpected legacy installer' }
 Invoke-TestInstaller $legacy @('/S', "/D=$folder")
-if ((Get-Item -LiteralPath $source).VersionInfo.ProductVersion -ne '0.1.3') { throw 'Unexpected legacy application' }
+if ((Get-Item -LiteralPath $source).VersionInfo.ProductVersion -ne '0.1.4') { throw 'Unexpected legacy application' }
 $legacyDigest = (Get-FileHash -LiteralPath $source).Hash
+New-Item -Path $mcp -ItemType Directory -Force | Out-Null
+Copy-Item -LiteralPath $source -Destination $connector
+@{ schema=1; version='0.1.4'; sha256=$legacyDigest } | ConvertTo-Json -Compress | Set-Content -LiteralPath $receipt -Encoding utf8NoBOM
 $guardImage = Join-Path $env:ProgramFiles 'WinarterGuard\WinarterGuard.exe'
 Copy-Item -LiteralPath $reference -Destination $probe
 Test-GitHubConnection $probe $true
@@ -59,7 +91,30 @@ try {
     & ./scripts/install-guard.ps1
     $before = Get-CimInstance Win32_Service -Filter "Name='WinarterGuard'"
     if ($before.State -ne 'Running' -or (Get-FileHash -LiteralPath $guardImage).Hash -ne $legacyDigest) { throw 'Old guard not running' }
-    Invoke-TestInstaller $installer.FullName @('/S', '/UPDATE', "/D=$folder")
+    $start = [Diagnostics.ProcessStartInfo]::new($connector, '--mcp')
+    $start.CreateNoWindow = $true
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $session = [Diagnostics.Process]::Start($start)
+    try {
+        $session.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"upgrade-test","version":"1"}}}')
+        $reply = $session.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult() | ConvertFrom-Json
+        if ($reply.result.serverInfo.version -ne '0.1.4') { throw 'Old MCP session not running' }
+        $session.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+        Invoke-TestInstaller $installer.FullName @('/S', '/UPDATE', "/D=$folder")
+        Test-McpImage (Get-FileHash -LiteralPath $source).Hash
+        $session.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"ping"}')
+        $pong = $session.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult() | ConvertFrom-Json
+        if ($pong.id -ne 2 -or $null -eq $pong.result) { throw 'Existing MCP session interrupted' }
+    } finally {
+        $session.StandardInput.Close()
+        if (!$session.WaitForExit(10000)) { throw 'Test connector did not exit' }
+        $session.Dispose()
+    }
+    Invoke-TestInstaller $source @('--sync-mcp')
+    if (Get-ChildItem -LiteralPath $mcp -Filter 'retired-*.old') { throw 'Old connector still on disk' }
+    Write-Host 'NSIS updated an active 0.1.4 MCP connector at the same command path without interrupting the old session.'
     $after = Get-CimInstance Win32_Service -Filter "Name='WinarterGuard'"
     $newDigest = (Get-FileHash -LiteralPath $source).Hash
     if ($newDigest -eq $legacyDigest -or (Get-FileHash -LiteralPath $guardImage).Hash -ne $newDigest -or
@@ -67,7 +122,7 @@ try {
         $before.StartName -ne $after.StartName -or $before.StartMode -ne $after.StartMode) { throw 'Guard upgrade did not preserve the service' }
     Invoke-TestInstaller $source @('--sync-guard')
     if ((Get-CimInstance Win32_Service -Filter "Name='WinarterGuard'").ProcessId -ne $after.ProcessId) { throw 'Identical guard was restarted' }
-    Write-Host 'NSIS upgraded the running 0.1.3 Guard, verified hash, owner, startup and no-op reinstall.'
+    Write-Host 'NSIS upgraded the running 0.1.4 Guard, verified hash, owner, startup and no-op reinstall.'
     node scripts/native-check.mjs $source
     if ($LASTEXITCODE -ne 0) { throw 'Installed browser host did not start' }
     foreach ($engine in 'chromium','firefox','safari') {
@@ -97,7 +152,5 @@ try {
 if (Get-Service WinarterGuard -ErrorAction SilentlyContinue) { throw 'Service was not removed' }
 Invoke-TestInstaller $source @('--sync-guard')
 if (Get-Service WinarterGuard -ErrorAction SilentlyContinue) { throw 'Update registered an unrequested guard' }
-Invoke-TestInstaller (Join-Path $folder 'uninstall.exe') @('/S')
-for ($i=0; $i -lt 40 -and (Test-Path -LiteralPath $source); $i++) { Start-Sleep -Milliseconds 500 }
-if (Test-Path -LiteralPath $source) { throw 'Application still installed' }
+Remove-TestApp
 Write-Host 'NSIS install, extension files, WFP registration, recovery, heartbeat expiry and uninstall passed.'

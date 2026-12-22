@@ -21,8 +21,17 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def verify_service_detection(page, home, binary):
     """Launch a disposable service-mode core after the UI is already open."""
     page.locator("nav").get_by_role("button", name="设置").click()
+    expect(page.get_by_role("button", name="安装 MCP 服务", exact=True)).to_be_enabled()
+    assert not (home / "data/MCP").exists()
+    page.get_by_role("button", name="安装 MCP 服务", exact=True).click()
+    expect(page.locator(".mcpStatus")).to_contain_text("4 个工具 · 已连接后台", timeout=16000)
+    assert (home / "data/MCP/winarter-mcp.exe").is_file()
     page.get_by_role("button", name="检测 MCP 连接").click()
     expect(page.locator(".mcpStatus")).to_contain_text("4 个工具 · 已连接后台", timeout=10000)
+    page.get_by_role("button", name="卸载 MCP 服务", exact=True).click()
+    page.get_by_role("button", name="确认卸载", exact=True).click()
+    expect(page.get_by_role("button", name="安装 MCP 服务", exact=True)).to_be_enabled()
+    assert not (home / "data/MCP/winarter-mcp.exe").exists()
     attach = page.get_by_role("button", name="备份并接入", exact=True)
     expect(attach).to_be_disabled()
     owner = secrets.token_hex(32)
@@ -84,6 +93,7 @@ def smoke(tmp):
             policy = json.loads(raw)['policy']
             assert 'private-path' not in raw
             assert policy['manual'] and policy['historyPaused'], 'WebView did not finish all steps'
+            assert not (home / "data/MCP/winarter-mcp.exe").exists()
             assert [(r['domain'],r['action']) for r in policy['rules']] == [('docs.example.org','direct'),('example.org','proxy')]
             print('Embedded WebView2: IPC, website rules, drop, conflict repair and privacy passed')
             return

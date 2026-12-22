@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdtempSync,
   readFileSync,
@@ -8,6 +9,7 @@ import {
   mkdirSync,
   rmSync,
   existsSync,
+  statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -30,8 +32,8 @@ const initialize = req(1, "initialize", {
 const ready = { jsonrpc: "2.0", method: "notifications/initialized" };
 const call = (id, name, args = {}) =>
   req(id, "tools/call", { name, arguments: args });
-function exchange(home, messages) {
-  const proc = spawnSync(binary, ["--mcp"], {
+function exchange(home, messages, command = binary) {
+  const proc = spawnSync(command, ["--mcp"], {
     encoding: "utf8",
     windowsHide: true,
     timeout: 11000,
@@ -48,6 +50,93 @@ function exchange(home, messages) {
     .split(/\r?\n/)
     .map((s) => JSON.parse(s));
 }
+test(
+  "MCP is opt-in, versioned, repairable and stays removed on subsequent updates",
+  { skip: !existsSync(binary) },
+  (t) => {
+    const home = mkdtempSync(join(tmpdir(), "winarter mcp 独立-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const folder = join(home, "data", "MCP");
+    const file = join(
+      folder,
+      process.platform === "win32" ? "winarter-mcp.exe" : "winarter-mcp",
+    );
+    const marker = join(folder, "installed.json");
+    function manage(action, success = true) {
+      const p = spawnSync(binary, [action], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 20000,
+        env: { ...process.env, WINARTER_TEST_ROOT: home },
+      });
+      assert.ifError(p.error);
+      assert.equal(p.status === 0, success, action + " " + p.stderr);
+      if (success && p.stdout) return JSON.parse(p.stdout);
+    }
+    const read = () => JSON.parse(readFileSync(marker, "utf8"));
+    const sha = (path) =>
+      createHash("sha256")
+        .update(readFileSync(path))
+        .digest("hex")
+        .toUpperCase();
+    assert.deepEqual(manage("--mcp-status"), {});
+    manage("--sync-mcp");
+    manage("--check-mcp", false);
+    assert.ok(!existsSync(folder));
+    const status = { command: file, version };
+    assert.deepEqual(manage("--install-mcp"), status);
+    assert.deepEqual(manage("--mcp-status"), status);
+    assert.deepEqual(read(), { schema: 1, version, sha256: sha(binary) });
+    assert.equal(sha(file), sha(binary));
+    const before = statSync(file).mtimeMs;
+    manage("--sync-mcp");
+    assert.equal(statSync(file).mtimeMs, before);
+    assert.deepEqual(manage("--check-mcp"), {
+      version,
+      count: 4,
+      running: false,
+    });
+    const replies = exchange(
+      home,
+      [initialize, ready, req(2, "tools/list"), call(3, "winarter_status")],
+      file,
+    );
+    assert.equal(replies[0].result.serverInfo.version, version);
+    assert.equal(replies[1].result.tools.length, 4);
+    assert.equal(replies[2].result.structuredContent.running, false);
+    assert.ok(!existsSync(join(home, "data", "service.json")));
+    // A successful handshake alone must not hide a broken rule query.
+    const policy = join(home, "data", "state.json");
+    writeFileSync(policy, "{bad");
+    manage("--check-mcp", false);
+    assert.equal(readFileSync(policy, "utf8"), "{bad");
+    rmSync(policy);
+    rmSync(file);
+    assert.equal(manage("--mcp-status").command, null);
+    manage("--check-mcp", false);
+    assert.deepEqual(manage("--install-mcp"), status);
+    const other = join(folder, "other.txt");
+    writeFileSync(other, "keep");
+    writeFileSync(file, "previous release");
+    writeFileSync(
+      marker,
+      JSON.stringify({ schema: 1, version: "0.1.4", sha256: sha(file) }),
+    );
+    manage("--sync-mcp");
+    assert.deepEqual(manage("--mcp-status"), status);
+    assert.equal(sha(file), sha(binary));
+    manage("--remove-mcp");
+    manage("--sync-mcp");
+    assert.ok(!existsSync(file) && !existsSync(marker));
+    assert.equal(readFileSync(other, "utf8"), "keep");
+    writeFileSync(file, "unmanaged");
+    manage("--install-mcp", false);
+    manage("--sync-mcp");
+    manage("--remove-mcp");
+    assert.equal(readFileSync(file, "utf8"), "unmanaged");
+    assert.ok(!existsSync(marker));
+  },
+);
 test(
   "MCP on stdio handles a real multi-request session without starting a worker or changing policy",
   { skip: !existsSync(binary) },

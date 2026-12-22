@@ -41,7 +41,7 @@ fn toast(message: &str) -> windows::core::Result<()> {
     notifier.Show(&ToastNotification::CreateToastNotification(&xml)?)
 }
 // AppImage mounts are temporary. External registrations need the stable path.
-fn launcher_path() -> Result<PathBuf> {
+pub(crate) fn launcher_path() -> Result<PathBuf> {
     #[cfg(target_os = "linux")]
     if let Some(path) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
         if path.is_absolute() && path.is_file() {
@@ -259,14 +259,18 @@ pub fn pick() -> Result<Value> {
     }
 }
 pub fn desktop(req: Value, resource: PathBuf) -> Result<Value> {
+    use crate::mcp_install::{self, Action};
     match req["op"].as_str().unwrap_or("") {
         "pick" => pick(),
         #[cfg(windows)]
         "gameClient" => crate::games::client(&req),
         "exportFile" => export(),
-        "mcpCheck" => crate::mcp::check(),
+        "mcpStatus" => mcp_install::run(Action::Status),
+        "mcpInstall" => mcp_install::run(Action::Install),
+        "mcpRemove" => mcp_install::run(Action::Remove),
+        "mcpCheck" => mcp_install::run(Action::Check),
         "options" => Ok(
-            json!({"autostart":autostart(None)?,"verge":storage::verge()?.join("profiles.yaml").is_file(),"platform":std::env::consts::OS, "guardVersion":crate::guard::version(),"mcpCommand":launcher_path()?.to_string_lossy()}),
+            json!({"autostart":autostart(None)?,"verge":storage::verge()?.join("profiles.yaml").is_file(),"platform":std::env::consts::OS, "guardVersion":crate::guard::version()}),
         ),
         "autostart" => Ok(json!(autostart(req["on"].as_bool())?)),
         #[cfg(windows)]
