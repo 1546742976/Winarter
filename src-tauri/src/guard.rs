@@ -18,7 +18,7 @@ pub fn version() -> Option<String> {
 #[cfg(windows)]
 mod win {
     use crate::{
-        broker::hidden,
+        broker::windows_powershell,
         rules::{basename, Action, Policy},
     };
     use anyhow::{bail, ensure, Context, Result};
@@ -486,13 +486,12 @@ mod win {
             include_str!("../../scripts/update-guard.ps1"),
             if elevated.is_some() { "-Required" } else { "-Prompt" }
         );
-        let output = hidden(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
-            .current_dir(r"C:\Windows\System32")
+        let output = windows_powershell()?
             .env("WINARTER_GUARD_SOURCE", std::env::current_exe()?)
             .env("WINARTER_GUARD_VERSION", env!("CARGO_PKG_VERSION"))
             .env("WINARTER_GUARD_OWNER", owner)
             .env("WINARTER_GUARD_HASH", digest)
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .args(["-Command", &script])
             .output()?;
         ensure!(
             output.status.success(),
@@ -528,9 +527,7 @@ mod win {
  exit $p.ExitCode"#,
             base64::engine::general_purpose::STANDARD.encode(full)
         );
-        let output = hidden(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .output()?;
+        let output = windows_powershell()?.args(["-Command", &script]).output()?;
         if !output.status.success() {
             bail!("未完成管理员授权或服务操作失败，请检查 Windows 服务 WinarterGuard")
         }

@@ -15,6 +15,7 @@ if ((Test-Path -LiteralPath $folder) -or (Test-Path -LiteralPath $client) -or (T
     throw 'A clean machine is required'
 }
 function Invoke-TestInstaller([string]$FileName, [string[]]$Arguments) {
+    Write-Host ('Testing ' + [IO.Path]::GetFileName($FileName) + ' ' + $Arguments[0])
     $proc = Start-Process -FilePath $FileName -ArgumentList $Arguments -PassThru -WindowStyle Hidden
     if (!$proc.WaitForExit(60000)) { throw 'Installer timeout' }
     if ($proc.ExitCode -ne 0) { throw "Installer returned $($proc.ExitCode)" }

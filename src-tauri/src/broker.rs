@@ -30,6 +30,37 @@ pub fn hidden(exe: impl AsRef<std::ffi::OsStr>) -> Command {
     };
     cmd
 }
+#[cfg(windows)]
+pub fn windows_powershell() -> Result<Command> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 1024];
+    // SAFETY: the API receives the full writable capacity in UTF-16 units.
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    ensure!(len > 0 && len < buf.len(), "无法定位 Windows 系统目录");
+    let system = PathBuf::from(OsString::from_wide(&buf[..len]));
+    let shell = system.join(r"WindowsPowerShell\v1.0");
+    let mut cmd = hidden(shell.join("powershell.exe"));
+    // PowerShell 7's inherited module path can hide 5.1's Get-FileHash.
+    // The Guard installer should also never load per-user modules as admin.
+    cmd.current_dir(system)
+        .env("PSModulePath", shell.join("Modules"))
+        .args(["-NoProfile", "-NonInteractive"]);
+    Ok(cmd)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn powershell_finds_system_modules_for_the_installer_and_monitor() {
+    let out = windows_powershell().unwrap()
+        .args(["-Command", "$ErrorActionPreference='Stop'; Get-Command Get-FileHash,Get-CimInstance,Get-Service,ConvertFrom-Json,Start-Process | Out-Null; if ($PSVersionTable.PSVersion.Major -ne 5) {exit 2}"])
+        .output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
 pub fn single(name: &str) -> Result<fs::File> {
     let dir = storage::home()?;
     fs::create_dir_all(&dir)?;

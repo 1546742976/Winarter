@@ -76,10 +76,9 @@ pub fn run(req: &Value) -> Result<Value> {
     let mut contents = Vec::new();
     file.read_to_end(&mut contents)?;
     ensure!(contents == SCRIPT, "守护脚本校验失败");
-    let mut command = broker::hidden(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut command = broker::windows_powershell()?;
     command
-        .current_dir(r"C:\Windows\System32")
-        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg("-File")
         .arg(&script)
         .args(["-Mode", mode, "-Json"]);
     if mode == "Launch" {
