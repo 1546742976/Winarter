@@ -409,7 +409,9 @@ export function Options({ guard }: { guard: boolean }) {
                 ]
                   .filter(Boolean)
                   .join(" · ")
-              : "请打开 Clash Verge Rev 并激活订阅。Winarter 会自动重试连接，也可以点击「重新检测」。"
+              : state.pendingSync
+                ? "设置已保存在本机，原订阅恢复后自动同步。"
+                : "直连和游戏加速可独立使用。需要代理时再打开 Clash Verge Rev 并激活订阅。"
           }
         >
           {state.linked ? (
@@ -462,6 +464,35 @@ export function Options({ guard }: { guard: boolean }) {
             </button>
           )}
         </Setting>
+        {system.platform === "windows" && (
+          <Setting
+            name="Clash 退出时保持直连"
+            description={
+              p.keepDirect
+                ? state.linked
+                  ? state.directStatus || "正在核对本机代理"
+                  : "首次接入 Clash 后开始核对本机代理。"
+                : "Clash 和加速器可以独立运行。开启后，自动处理 Clash 退出时残留的 Windows 代理设置。"
+            }
+          >
+            <button
+              aria-pressed={!!p.keepDirect}
+              aria-label="Clash 退出时保持直连"
+              onClick={() =>
+                confirm(
+                  p.keepDirect ? "关闭直连恢复？" : "开启直连恢复？",
+                  p.keepDirect
+                    ? "将停止调整系统代理，并归还暂时停用的代理变量。若 Clash 仍未启动，读取这些变量的程序会连不上。"
+                    : "仅在已核实的本机 Clash 端口停止后，暂时停用指向它的系统代理和当前用户的代理变量，恢复连接后再还原。未受保护的程序也能直接联网。已打开的程序需重启才能读取新变量。保留断网保护和浏览器扩展设置。",
+                  p.keepDirect ? "关闭恢复" : "开启恢复",
+                  () => save({ ...p, keepDirect: !p.keepDirect }),
+                )
+              }
+            >
+              {p.keepDirect ? "已开启" : "开启"}
+            </button>
+          </Setting>
+        )}
         <Setting
           name="默认代理"
           description="选择已有策略组或节点。若选中的策略组实际指向直连，Winarter 会按失效处理。"

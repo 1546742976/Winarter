@@ -20,6 +20,7 @@ export type Policy = {
   defaultProxy: string;
   lastResort: Action;
   protect: boolean;
+  keepDirect?: boolean;
   history: boolean;
   historyPaused: boolean;
 };
@@ -79,6 +80,8 @@ export type State = {
   policy: Policy;
   rev: number;
   linked: boolean;
+  pendingSync?: boolean;
+  directStatus?: string;
   online: boolean;
   applied: boolean;
   mode: string;

@@ -22,6 +22,14 @@ struct Db {
     link: Option<Link>,
     #[serde(default)]
     lines: Vec<String>,
+    // policy is the user's latest choice. link and lines always describe
+    // the last committed Verge installation, including while offline.
+    #[serde(
+        default,
+        rename = "pendingSync",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pending_sync: bool,
 }
 #[derive(Default)]
 pub struct Engine {
@@ -52,6 +60,7 @@ pub struct Engine {
     pub exiting: bool,
     fault: String,
     guard: String,
+    pub(crate) direct_status: String,
     applied: bool,
     retry: Option<Instant>,
     conflicts: Value,
@@ -143,16 +152,38 @@ impl Engine {
         old.history = p.history;
         old.history_paused = p.history_paused;
         old.protect = p.protect;
+        old.keep_direct = p.keep_direct;
         p != &self.db.policy && *p == old
     }
-    fn save_policy(&mut self, mut p: Policy, linked: bool) -> Result<()> {
+    fn save_policy(&mut self, mut p: Policy, linked: bool, local_edit: bool) -> Result<()> {
         p.normalize()?;
         let preferences_only = linked == self.db.link.is_some() && self.preferences_only(&p);
         let mut next = self.db.clone();
         next.policy = p;
         next.rev += 1;
-        if !preferences_only && (linked || self.db.link.is_some()) {
+        // The user can click immediately after closing Verge, before the
+        // regular poll notices. Only defer before attempting any write.
+        let defer = local_edit
+            && linked
+            && !preferences_only
+            && (!self.online
+                || self
+                    .api
+                    .as_ref()
+                    .is_none_or(|api| api.get("/configs").is_err()));
+        if defer {
+            // Never defer attach/detach, a failed transaction or an automatic
+            // retry. Keep the original script intact until ownership is checked
+            // against the live profile again.
+            ensure!(self.db.link.is_some(), "请先接入 Clash");
+            next.policy.validate_link()?;
+            next.pending_sync = true;
+            storage::save("state.json", &next)?;
+            self.alerts.clear();
+            self.applied = false;
+        } else if !preferences_only && (linked || self.db.link.is_some()) {
             let mut staged = next.clone();
+            staged.pending_sync = false;
             let previous = if self.applied {
                 Some(self.db.lines.as_slice())
             } else {
@@ -249,7 +280,7 @@ impl Engine {
                 } else {
                     false
                 };
-                if lines != self.db.lines || changed {
+                if self.db.pending_sync || lines != self.db.lines || changed {
                     self.applied = false;
                 }
                 if self.applied {
@@ -259,7 +290,7 @@ impl Engine {
                     && self.retry.is_none_or(|t| t.elapsed().as_secs() > 20)
                 {
                     self.retry = Some(Instant::now());
-                    if let Err(e) = self.save_policy(self.db.policy.clone(), true) {
+                    if let Err(e) = self.save_policy(self.db.policy.clone(), true, false) {
                         self.fault = e.to_string();
                         self.applied = false
                     }
@@ -407,6 +438,9 @@ impl Engine {
                 self.refresh_needed = self.online;
                 self.online = false;
                 self.applied = false;
+                // A returning core is re-observed before any game routes
+                // are rebuilt. Never reuse a stale port from the last session.
+                self.routes.reset();
                 self.conns.clear();
                 self.last = None;
                 self.speed = [0, 0];
@@ -423,7 +457,9 @@ impl Engine {
         self.notify();
     }
     fn notify(&mut self) {
-        let (code, message) = if self.outage() {
+        let (code, message) = if self.outage() && !self.online && self.db.policy.keep_direct {
+            (3, "Clash 离线，代理规则暂停。加速器可独立运行。")
+        } else if self.outage() {
             (3, "无法确认 Clash 规则状态，请检查代理与断网保护。")
         } else if self.db.link.is_some() && !self.alerts.is_empty() {
             if self.alerts.iter().any(|w| w.ends_with(" REJECT")) {
@@ -447,6 +483,15 @@ impl Engine {
     fn outage(&self) -> bool {
         self.db.link.is_some() && (!self.online || !self.applied)
     }
+    #[cfg(windows)]
+    pub(crate) fn direct_input(&self) -> crate::direct::Input {
+        crate::direct::Input {
+            enabled: self.db.policy.keep_direct && self.db.link.is_some() && !self.exiting,
+            online: self.online,
+            applied: self.applied,
+            port: self.mixed_port,
+        }
+    }
     fn close_ui(&mut self) {
         self.desktop = None;
         if !self.db.policy.history {
@@ -469,6 +514,8 @@ impl Engine {
             .unwrap_or("");
         json!({
             "policy":self.db.policy, "rev":self.db.rev, "linked":self.db.link.is_some(),
+            "pendingSync":self.db.pending_sync,
+            "directStatus":self.direct_status,
             "platform": std::env::consts::OS,
             "online":self.online, "applied":self.applied, "mode":self.mode, "version":self.version,
             "transport":self.api.as_ref().filter(|_| self.online).map(Controller::transport).unwrap_or_default(),
@@ -552,6 +599,7 @@ impl Engine {
                 let mut next = self.db.clone();
                 next.link = None;
                 next.lines.clear();
+                next.pending_sync = false;
                 next.rev += 1;
                 verge::detach_offline(&self.db.link, || storage::save("state.json", &next))?;
                 self.db = next;
@@ -603,7 +651,7 @@ impl Engine {
                     "unlink" => false,
                     _ => self.db.link.is_some(),
                 };
-                self.save_policy(policy, linked)?;
+                self.save_policy(policy, linked, op == "save")?;
                 self.refresh_needed = true;
                 self.tick()
             }
@@ -736,7 +784,7 @@ impl Engine {
                     next.conflicts() == p.conflicts() || req["ignore"] == true,
                     "出现优先级冲突，请在桌面端检查"
                 );
-                self.save_policy(next, true)?;
+                self.save_policy(next, true, false)?;
                 self.tick();
             }
             _ => bail!("未知扩展请求"),

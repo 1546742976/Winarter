@@ -56,6 +56,8 @@ pub struct Policy {
     pub default_proxy: String,
     pub last_resort: Action,
     pub protect: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_direct: bool,
     pub history: bool,
     pub history_paused: bool,
 }
@@ -68,6 +70,7 @@ impl Default for Policy {
             default_proxy: String::new(),
             last_resort: Action::Block,
             protect: true,
+            keep_direct: false,
             history: false,
             history_paused: false,
         }
@@ -160,6 +163,17 @@ impl Rule {
     }
 }
 impl Policy {
+    pub(crate) fn validate_link(&self) -> Result<()> {
+        ensure!(
+            !self.default_proxy.is_empty()
+                || !self
+                    .rules
+                    .iter()
+                    .any(|r| !r.disabled && matches!(r.action, Action::Proxy | Action::Named)),
+            "请先在设置中选择默认代理"
+        );
+        Ok(())
+    }
     pub fn normalize(&mut self) -> Result<()> {
         ensure!(self.rules.len() <= 4096, "规则过多");
         ensure!(

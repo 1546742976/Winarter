@@ -161,6 +161,25 @@ fn open(client: &str, args: &str) -> Result<()> {
         .parent()
         .and_then(Path::to_str)
         .context("安装目录不可用")?;
+    let stale = crate::direct::stale_launch_vars();
+    if !stale.is_empty() {
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new(client);
+        child.current_dir(parent);
+        if !args.is_empty() {
+            // Preserve the exact bound shortcut arguments. The verified
+            // executable is invoked directly, without an intermediate shell.
+            child.raw_arg(args);
+        }
+        for key in stale {
+            child.env_remove(key);
+        }
+        match child.spawn() {
+            Ok(_) => return Ok(()),
+            Err(e) if e.raw_os_error() == Some(740) => {} // let Windows handle UAC below
+            Err(e) => return Err(e).context("加速器未打开"),
+        }
+    }
     let (file, dir, params) = (wide(client), wide(parent), wide(args));
     // SAFETY: only the verified EXE is opened, never a link or shell string.
     // No runas verb. The application controls its own elevation prompt.

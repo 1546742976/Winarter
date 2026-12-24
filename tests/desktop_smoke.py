@@ -28,6 +28,7 @@ def test(home):
     ep = json.loads(state.read_text(encoding='utf8'))
     flows = []
     accelerators = []
+    client_view = {}
     library = []
     manually_added = r'C:\Local\ManualRPG.exe'
     catalog_ops = []
@@ -87,6 +88,7 @@ def test(home):
             raise RuntimeError(result['error'])
         if obj['op'] in ('state','save','refresh'):
             result['data'].update(platform='windows',connections=flows,connectionCount=len(flows),accelerators=accelerators,gameLibrary=library)
+            result['data'].update(client_view)
         return result['data']
     server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Quiet,directory=str(ROOT/'dist')))
     threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -274,6 +276,19 @@ def test(home):
                      chain=['Relay A'],rule='fixture',download=1024,upload=256)])
             tab('游戏加速')
             card=page.locator('.gameCard')
+            indicator=page.get_by_test_id('client-status')
+            expected_rules=rpc({'op':'state'})['policy']['rules']
+            # This fixture only supplies client presence. Never toggle real clients.
+            for online,active,description in [
+                    (False,True,'加速器独立运行'),(True,True,'均在运行'),
+                    (True,False,'仅 Clash 在线'),(False,False,'未检测到正在运行'),
+                    (False,True,'加速器独立运行')]:
+                client_view['online']=online
+                accelerators[0].update(running=active,games=[game] if active else [])
+                expect(indicator).to_contain_text(description)
+                assert rpc({'op':'state'})['policy']['rules']==expected_rules and not launches
+            client_view.clear()
+            print('Four independent client states preserve all saved routes and launch neither client')
             expect(card).to_contain_text('50211')
             expect(card).to_contain_text('39015')
             expect(card).to_contain_text('配置值')
@@ -395,6 +410,19 @@ def test(home):
             expect(page.locator('.gameHint')).to_contain_text('古怪加速器')
             print('Game library, auto selection, client switching, shortcuts, flow filter and port ownership passed')
             tab('设置')
+            keep=button('Clash 退出时保持直连')
+            prior_rules=rpc({'op':'state'})['policy']['rules']
+            expect(keep).to_have_attribute('aria-pressed','false')
+            keep.click()
+            expect(dialog).to_contain_text('未受保护的程序')
+            button('开启恢复').click()
+            expect(keep).to_have_attribute('aria-pressed','true')
+            assert rpc({'op':'state'})['policy']['keepDirect']
+            keep.click()
+            button('关闭恢复').click()
+            expect(keep).to_have_attribute('aria-pressed','false')
+            assert rpc({'op':'state'})['policy']['rules']==prior_rules
+            assert not (home/'data/direct-lease.json').exists()
             connector = home/'data'/'MCP'/('winarter-mcp.exe' if os.name=='nt' else 'winarter-mcp')
             expect(button('安装 MCP 服务')).to_be_enabled()
             assert not connector.parent.exists()

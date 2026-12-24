@@ -44,6 +44,7 @@ pub fn sync_installed() -> Result<()> {
     Ok(())
 }
 pub fn cleanup() -> Result<()> {
+    crate::direct::cleanup()?;
     let script = script_path()?;
     if script.try_exists()? {
         run(&json!({"action":"disable"}))?;

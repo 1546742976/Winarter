@@ -168,9 +168,11 @@ function useController() {
             ? "偏好设置已更新"
             : s.applied
               ? "规则已加载 · 新连接按新规则分流"
-              : s.linked
-                ? "规则已保存，请检查内核状态"
-                : "已保存到本地 · 在设置中接入 Clash 后生效",
+              : s.pendingSync
+                ? "已保存到本地 · Clash 恢复后自动同步"
+                : s.linked
+                  ? "规则已保存，请检查内核状态"
+                  : "已保存到本地 · 在设置中接入 Clash 后生效",
         );
         if (after) await after(s);
       };

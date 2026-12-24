@@ -165,6 +165,9 @@ pub fn serve() -> Result<()> {
     let exit = Arc::new(AtomicBool::new(false));
     #[cfg(windows)]
     {
+        let watcher = engine.clone();
+        let quit = exit.clone();
+        std::thread::spawn(move || crate::direct::watch(watcher, quit));
         let games = engine.clone();
         let done = exit.clone();
         std::thread::spawn(move || {

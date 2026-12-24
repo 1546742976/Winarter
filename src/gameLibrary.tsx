@@ -198,7 +198,7 @@ export function GameRow({
             ? "已保存直连规则。请确认已在加速器中停止本游戏"
             : saved.applied && !saved.processOff
               ? "游戏直连规则已加载，适用于新连接"
-              : "已保存直连规则，接入 Clash 后生效",
+              : "已保存游戏直连设置，无需开启 Clash",
         );
     };
     const commit = () => {
@@ -243,7 +243,11 @@ export function GameRow({
             </p>
           )}
           {multiple && <p>检测到多个加速器，不会自动开关客户端。</p>}
-          <p>切换规则可能重载 Clash，建议在对局结束后操作。</p>
+          <p>
+            {state.online && state.linked
+              ? "切换规则可能重载 Clash，建议在对局结束后操作。"
+              : "设置保存在本机，加速器可以独立运行。"}
+          </p>
         </>,
         accel ? "确认加速" : "确认直连",
         commit,

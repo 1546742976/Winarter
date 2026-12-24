@@ -119,7 +119,9 @@ function GameCard({
   const status = coexist
     ? state.applied && !state.processOff
       ? "Clash 共存 · 加速器直连"
-      : "共存已保存，等待 Clash 进程匹配"
+      : state.online
+        ? "共存已保存，等待 Clash 进程匹配"
+        : "加速器独立运行 · 共存已保存"
     : loaded
       ? "已加载到 Clash"
       : acceleratorRule
@@ -321,8 +323,10 @@ function ClientRouting({ client }: { client: Accelerator }) {
         </p>
         <p className="wrapPath">{path}</p>
         <p>
-          会保留高优先级网站规则和已有进程规则。保存时会重载
-          Clash，建议在对局结束后操作。
+          会保留高优先级网站规则和已有进程规则。
+          {state.online && state.linked
+            ? "保存时会重载 Clash，建议在对局结束后操作。"
+            : "设置先保存在本机，无需启动 Clash。"}
         </p>
       </>,
       on ? "关闭共存" : "开启共存",
@@ -409,6 +413,7 @@ export function Games() {
     }))
     .filter((d) => gameText(d).includes(q) || d.games.length);
   const count = all.reduce((n, d) => n + d.games.length, 0);
+  const running = all.some((d) => d.running);
   function updateLibrary(add: boolean) {
     run(async () => {
       const app = add ? await rpc<string | null>("pick") : null;
@@ -467,6 +472,15 @@ export function Games() {
           </div>
         )}
       </div>
+      <p className="muted gameExplain" data-testid="client-status">
+        {state.online
+          ? running
+            ? "Clash 和加速器均在运行。加速器退出后，游戏保留直连规则。"
+            : "仅 Clash 在线。无需开启加速器，直连规则照常保留。"
+          : running
+            ? "加速器独立运行。可直接选择游戏，无需开启 Clash。"
+            : "未检测到正在运行的 Clash 和加速器。可先设置游戏线路。"}
+      </p>
       {state.gameError && (
         <div className="note" role="status">
           端口同步异常 · {state.gameError}

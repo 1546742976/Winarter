@@ -437,13 +437,7 @@ pub fn apply(
     );
     let proxies = api.get("/proxies")?;
     let (lines, warnings) = if let Some(p) = policy {
-        ensure!(
-            !p.rules
-                .iter()
-                .any(|r| !r.disabled && matches!(r.action, Action::Proxy | Action::Named))
-                || !p.default_proxy.is_empty(),
-            "请先在设置中选择默认代理"
-        );
+        p.validate_link()?;
         p.compile(Some(&usable(&proxies, failed)))?
     } else {
         (vec![], vec![])

@@ -164,9 +164,11 @@ function App() {
     );
   const current = state.applied
     ? "规则已加载"
-    : state.online
-      ? "内核在线"
-      : "未连接";
+    : state.pendingSync
+      ? "待同步"
+      : state.online
+        ? "内核在线"
+        : "Clash 离线";
   const badge = error ? "后台未连接" : current;
   return (
     <div className="shell">
@@ -327,6 +329,17 @@ function App() {
                 : "本地编辑模式 · 正在等待 Clash Verge Rev 内核"}
               <button className="link push" onClick={() => navigate("设置")}>
                 前往设置
+                <ChevronRight size={14} />
+              </button>
+            </div>
+          ) : state.linked && !state.online && page !== "设置" ? (
+            <div className="note">
+              {state.pendingSync
+                ? "设置已保存在本机，Clash 恢复后自动同步。"
+                : "Clash 离线，仍可使用加速器和编辑规则。"}
+              {state.policy.keepDirect && state.directStatus}
+              <button className="link push" onClick={() => navigate("设置")}>
+                查看设置
                 <ChevronRight size={14} />
               </button>
             </div>

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { createServer, request } from "node:http";
 import { createServer as createStreamServer } from "node:net";
 import { createSocket } from "node:dgram";
@@ -8,6 +9,7 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { runInNewContext } from "node:vm";
 import {
+  copyFileSync,
   mkdirSync,
   readFileSync,
   existsSync,
@@ -104,13 +106,16 @@ test(
       ![core, cli, desktop].every(existsSync)
         ? "Build the debug binaries and set MIHOMO to a core executable"
         : false,
-    timeout: process.env.WINARTER_FIREFOX_TEST ? 180000 : 95000,
+    timeout: process.env.WINARTER_FIREFOX_TEST ? 210000 : 125000,
   },
   async (t) => {
     assert.ok(existsSync(core), "MIHOMO must name an existing executable");
     assert.ok(existsSync(cli), "Build winarter-rules first");
     assert.ok(existsSync(desktop), "Build the Winarter debug executable first");
     const home = mkdtempSync(join(tmpdir(), "winarter-test-"));
+    const windows = process.platform === "win32";
+    const testCore = windows ? join(home, "verge-mihomo.exe") : core;
+    if (windows) copyFileSync(core, testCore);
     const direct = createServer((req, res) => {
       if (req.url === "/hold") {
         res.writeHead(200);
@@ -251,7 +256,7 @@ test(
       writeFileSync(file, JSON.stringify(config));
       const args = ["-d", home, "-f", file];
       if (servicePipe) args.push("-ext-ctl-pipe", servicePipe);
-      child = spawn(core, args, { windowsHide: true });
+      child = spawn(testCore, args, { windowsHide: true });
       for (let out of [child.stdout, child.stderr])
         out.on("data", (s) => (log += s));
       for (let i = 0; i < 100 && child.exitCode === null; i++) {
@@ -345,6 +350,22 @@ test(
       const root = join(home, "verge"),
         dataDir = join(home, "data");
       mkdirSync(join(root, "profiles"), { recursive: true });
+      // Only the debug test worker reads this file in lieu of the user's
+      // WinINet and registry settings. Its listener and owner checks are real.
+      const mockSettings = join(dataDir, "test-direct.json");
+      if (windows) {
+        mkdirSync(dataDir, { recursive: true });
+        writeFileSync(
+          mockSettings,
+          JSON.stringify({
+            port,
+            settings: {
+              active: { lan: 3, vars: 31 },
+              suspended: { lan: 0, vars: 0 },
+            },
+          }),
+        );
+      }
       const script = join(root, "profiles", "sample.js"),
         runtime = join(root, "clash-verge.yaml");
       const original =
@@ -878,7 +899,35 @@ test(
           }
           state = await rpc("state");
         }
-        const managed = readFileSync(script, "utf8");
+        const waitForProxy = async (released) => {
+          const file = join(dataDir, "direct-lease.json");
+          for (let i = 0; i < 100; i++) {
+            const lease =
+              existsSync(file) && JSON.parse(readFileSync(file, "utf8"));
+            const { settings } = JSON.parse(readFileSync(mockSettings, "utf8"));
+            if (
+              lease &&
+              lease.suspended === released &&
+              settings.active.lan === (released ? 0 : 3)
+            ) {
+              assert.equal(lease.port, port);
+              assert.equal(settings.active.vars, released ? 0 : 31);
+              return settings;
+            }
+            await wait(175);
+          }
+          assert.fail((await rpc("state")).directStatus);
+        };
+        if (windows) {
+          const before = readFileSync(script, "utf8");
+          state = await rpc("save", {
+            rev: state.rev,
+            policy: { ...state.policy, keepDirect: true },
+          });
+          await waitForProxy(false);
+          assert.equal(readFileSync(script, "utf8"), before);
+        }
+        let managed = readFileSync(script, "utf8");
         await stop();
         state = await rpc("refresh");
         assert.equal(state.online, false);
@@ -917,11 +966,153 @@ test(
           for (const socket of sockets) socket.destroy();
         }
         assert.equal((await ext("sync")).protect, true);
+        // A linked installation must still accept edits with just the
+        // accelerator running. No script or controller writes while offline.
+        const game = join(home, "game.exe");
+        const booster = join(home, "booster.exe");
+        const later = [
+          {
+            ...rule("game", game, "", "direct"),
+            gameMode: "accelerate",
+            gamePorts: true,
+            accelerator: booster,
+          },
+          {
+            ...rule("booster", booster, "", "direct"),
+            acceleratorBypass: true,
+          },
+          rule("direct", "", "other.test", "direct"),
+          rule("private", "", "guard.test", "proxy"),
+          rule("exception", "", "docs.guard.test", "direct"),
+        ];
+        state = await rpc("save", {
+          rev: state.rev,
+          policy: { defaultProxy: "Route", rules: later, keepDirect: windows },
+        });
+        assert.ok(state.linked && !state.applied && !state.online);
+        assert.equal(state.pendingSync, true);
+        assert.deepEqual(state.gameRoutes, []);
+        assert.equal(readFileSync(script, "utf8"), managed);
+        assert.equal(
+          (await rpc("test", { app: game })).rules[0].gameMode,
+          "accelerate",
+        );
+        assert.deepEqual(
+          (await ext("sync")).rules.map((r) => [r.domain, r.block]),
+          [
+            ["docs.guard.test", false],
+            ["other.test", false],
+            ["guard.test", true],
+          ],
+        );
+        const queued = state.rev;
+        state = await rpc("save", {
+          rev: state.rev,
+          policy: {
+            ...state.policy,
+            rules: state.policy.rules.map((r) =>
+              r.id === "game" ? { ...r, gameMode: "direct" } : r,
+            ),
+          },
+        });
+        assert.equal(state.pendingSync, true);
+        assert.ok(!state.policy.rules.find((r) => r.id === "game").gamePorts);
+        await assert.rejects(rpc("save", { rev: queued, policy }), /刷新/);
+        assert.equal(
+          JSON.parse(readFileSync(join(dataDir, "state.json"), "utf8"))
+            .pendingSync,
+          true,
+        );
+        if (windows) {
+          const settings = await waitForProxy(true);
+          assert.deepEqual(settings.suspended, { lan: 3, vars: 31 });
+          // A fresh process using the simulated user environment must reach
+          // the origin even though the old mixed port is now closed.
+          const env = Object.fromEntries(
+            Object.entries(process.env).filter(
+              ([name]) => !/_proxy$/i.test(name),
+            ),
+          );
+          if (settings.active.vars & 1)
+            env.http_proxy = "http://" + host + ":" + port;
+          const result = await promisify(execFile)(
+            join(process.env.SystemRoot, "System32", "curl.exe"),
+            [
+              "-q",
+              "-fsS",
+              "--max-time",
+              "4",
+              "--resolve",
+              "other.test:" + target + ":" + host,
+              "http://other.test:" + target + "/",
+            ],
+            { env, windowsHide: true },
+          );
+          assert.equal(result.stdout, "DIRECT");
+          t.diagnostic(
+            "Isolated Windows LAN and five variables released. New curl reached DIRECT with core stopped",
+          );
+        }
+        const originalConfig = runInNewContext(
+          managed + "\nmain(config)",
+          {
+            config: structuredClone(base),
+          },
+          { timeout: 500 },
+        );
+        // A different externally edited script must never be overwritten.
+        writeFileSync(script, managed + "// external");
+        await start(originalConfig);
+        state = await rpc("refresh");
+        assert.ok(state.pendingSync && !state.applied);
+        assert.equal(readFileSync(script, "utf8"), managed + "// external");
+        writeFileSync(script, managed);
+        state = await rpc("refresh");
+        assert.ok(state.online && state.applied, state.fault);
+        assert.equal(state.pendingSync, false);
+        if (windows) {
+          const settings = await waitForProxy(false);
+          assert.deepEqual(settings.suspended, { lan: 0, vars: 0 });
+          t.diagnostic(
+            "Verified the returning core and restored only the suspended settings",
+          );
+        }
+        assert.equal((await ext("sync")).protect, false);
+        assert.equal(
+          (await rpc("test", { app: game })).rules[0].gameMode,
+          "direct",
+        );
+        await check("other.test", "DIRECT");
+        await check("pass.test", "PROXY");
+        managed = readFileSync(script, "utf8");
+        assert.ok(
+          managed.includes("game.exe") && managed.includes("booster.exe"),
+        );
+        const synced = state.rev;
+        state = await rpc("refresh");
+        assert.equal(state.rev, synced);
+        await stop();
+        // Save immediately, without waiting for the worker's next poll.
+        state = await rpc("save", {
+          rev: state.rev,
+          policy: {
+            ...state.policy,
+            rules: [
+              ...state.policy.rules,
+              rule("another", "", "another.test", "direct"),
+            ],
+          },
+        });
+        assert.ok(!state.online && state.pendingSync);
+        t.diagnostic(
+          "Offline edits, protected exceptions, external changes and Clash-only recovery passed",
+        );
         state = await rpc("save", {
           rev: state.rev,
           policy: { ...state.policy, history: true, protect: false },
         });
         assert.equal(state.policy.protect, false);
+        assert.ok(state.pendingSync);
         assert.equal((await ext("sync")).protect, false);
         state = await rpc("save", {
           rev: state.rev,
@@ -933,6 +1124,7 @@ test(
           [],
         );
         state = await rpc("restoreOffline", { rev: state.rev });
+        assert.equal(state.pendingSync, false);
         assert.equal(readFileSync(script, "utf8"), original);
         assert.equal(state.linked, false);
         t.diagnostic(

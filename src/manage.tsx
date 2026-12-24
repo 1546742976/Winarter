@@ -740,7 +740,7 @@ export function Editor({ initial }: { initial: Rule }) {
           返回
         </button>
         <button className="primary" type="submit">
-          {state.linked ? "保存并应用" : "保存到本地"}
+          {state.linked && state.online ? "保存并应用" : "保存到本地"}
         </button>
       </div>
     </form>

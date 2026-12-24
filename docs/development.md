@@ -38,6 +38,13 @@ npm run tauri -- dev
 
 Windows 上的 Clash Verge Rev 2.6.0 在服务模式下会用启动参数覆盖运行配置里的管道名。Winarter 优先使用配置中的管道。仅当 Windows 报告该管道不存在，且名称符合已知格式时，才检查带有相同用户标识（64 个十六进制字符）的另一条管道。管道繁忙或拒绝访问时不会切换。每次重新检测会重新选择管道，单次规则操作的读取、更新和回滚始终使用同一条管道。
 
+## 独立运行和断线恢复
+
+- 已接入时，离线桌面编辑只更新本地 `policy` 和 `pendingSync`。保留最后一次成功应用的 `link` 和 `lines`，重连后核对原订阅、脚本和规则模式再提交。外部修改、重载失败和未完成的事务不能当作一次成功的离线保存。
+- Windows 后台的 `direct` 模块独立于游戏扫描。仅在用户启用后记录本机 Clash 的端口、LAN 开关和五项变量的匹配情况。端口归属和 SOCKS5 握手都通过后才登记。控制端失联且端口持续拒绝连接才处理，超时、其他进程占用、手动暂停和 PAC 均保留现状。
+- 通过 [WinINet 连接选项](https://learn.microsoft.com/en-us/windows/win32/api/wininet/ns-wininet-internet_per_conn_optionw) 只切换默认连接的手动代理标志。对 [Windows 环境变量](https://learn.microsoft.com/en-us/windows/win32/procthread/environment-variables) 只处理当前用户的普通字符串，修改后通知外壳。记录写入 `direct-lease.json`，不保留变量原文。网络探测和系统通知都在引擎锁外运行。
+- Windows 隔离调试后台在 `WINARTER_TEST_ROOT` 下从不使用真实系统设置。集成测试提供临时文件模拟代理开关和变量，启停真实 Mihomo 并通过本机 HTTP 服务验证直连。日常机器可用 `cargo test --manifest-path src-tauri/Cargo.toml --lib direct::windows::tests::local_inspection -- --ignored --nocapture` 只读验证 Clash 识别和匹配数量。
+
 ## 游戏检测和验收
 
 Windows 运行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --example winarter-rules -- games` 可只读检查一次游戏和加速器。输出省略目录、连接地址和账号。后台在引擎锁之外读取安装清单、[文件产品名](https://learn.microsoft.com/en-us/windows/win32/api/winver/nf-winver-verqueryvaluew)及系统端口表。

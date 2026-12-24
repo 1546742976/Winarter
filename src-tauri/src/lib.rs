@@ -1,6 +1,8 @@
 #[cfg(windows)]
 pub mod app_proxy;
 pub mod broker;
+#[cfg(windows)]
+mod direct;
 pub mod discovery;
 pub mod engine;
 pub mod games;
