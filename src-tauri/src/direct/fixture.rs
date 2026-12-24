@@ -17,12 +17,30 @@ impl Isolated {
 impl Desktop for Isolated {
     fn settings(&self, port: u16) -> Result<Settings> {
         let state: serde_json::Value = storage::load(FILE)?;
-        ensure!(state["port"] == port, "unexpected fixture port");
+        if state["port"] != port {
+            return Ok(Settings {
+                managed_elsewhere: true,
+                ..Default::default()
+            });
+        }
         Ok(serde_json::from_value(state["settings"].clone())?)
     }
 
     fn wants_proxy(&self) -> bool {
         true
+    }
+
+    fn redirect(&self, from: u16, to: u16, fields: Fields) -> Result<()> {
+        let s = self.settings(from)?;
+        ensure!(
+            !s.managed_elsewhere
+                && (fields == s.active
+                    || (fields.lan == s.suspended.lan
+                        && fields.vars == 0
+                        && s.active == Fields::default())),
+            "unexpected redirect"
+        );
+        storage::save(FILE, &serde_json::json!({"port":to,"settings":s}))
     }
 
     fn apply(&self, port: u16, fields: Fields, restore: bool) -> Result<()> {

@@ -1362,6 +1362,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -3859,14 +3860,18 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "winarter"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "aes-gcm",
  "anyhow",
  "base64 0.22.1",
  "dirs 6.0.0",
  "fs2",
+ "http-body-util",
  "httparse",
+ "hyper",
+ "hyper-util",
+ "regex",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -3876,6 +3881,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "tiny_http",
+ "tokio",
  "url",
  "uuid",
  "windows 0.61.3",

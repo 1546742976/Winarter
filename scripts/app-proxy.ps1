@@ -115,6 +115,12 @@ function Test-WinarterSocks([int]$Port) {
     } catch { return $false }
     finally { $socket.Dispose() }
 }
+function Get-WinarterGateway($Listeners, [int]$Worker, [int]$Port) {
+    if ($Port -lt 1 -or $Port -gt 65535 -or $Worker -lt 1) { return 0 }
+    $match = @($Listeners | Where-Object { $_.LocalAddress -eq '127.0.0.1' -and $_.LocalPort -eq $Port })
+    if ($match.Count -eq 1 -and $match[0].OwningProcess -eq $Worker) { return $Port }
+    return 0
+}
 function Get-WinarterLink($Listeners, $Processes, [switch]$Interactive) {
     $ep = Read-WinarterData (Join-Path $root 'service.json') 4096
     if (!$ep -or $ep.port -lt 1 -or $ep.port -gt 65535 -or $ep.token.Length -lt 32) { return }
@@ -146,7 +152,9 @@ function Get-WinarterLink($Listeners, $Processes, [switch]$Interactive) {
             } finally { $response.Dispose() }
             if ($op -eq 'ping' -and $reply.data -eq $true) { return [pscustomobject]@{compatibility=$true} }
             if ($reply.data -and $null -ne $reply.data.applied) {
-                return $reply.data | Select-Object online,linked,applied,processOff,rev,mixedPort,tun
+                $result = $reply.data | Select-Object online,linked,applied,processOff,rev,mixedPort,tun,bypassPort
+                $result.bypassPort = Get-WinarterGateway $Listeners $server[0].OwningProcess $result.bypassPort
+                return $result
             }
         } catch { continue }
     }
@@ -240,7 +248,7 @@ function Test-ExternalAddress([string]$Address) {
         ($bytes[0] -eq 100 -and $bytes[1] -ge 64 -and $bytes[1] -le 127) -or
         ($bytes[0] -eq 198 -and $bytes[1] -in 18,19))
 }
-function Get-WinarterSamples($Rules, $Processes, $Connections, $PF, [int]$Port, [bool]$Verified) {
+function Get-WinarterSamples($Rules, $Processes, $Connections, $PF, [int]$Port, [bool]$Verified, [int]$BypassPort=0) {
     $byPath = @{}
     $byName = @{}
     $names = @{}
@@ -278,7 +286,7 @@ function Get-WinarterSamples($Rules, $Processes, $Connections, $PF, [int]$Port, 
         $ruleId = $pidMap[[int]$c.OwningProcess]
         if (!$ruleId) { continue }
         if ($c.RemoteAddress -in '127.0.0.1','::ffff:127.0.0.1','::1') {
-            if ($Verified -and $c.RemotePort -eq $Port) { $samples[$ruleId].local++ }
+            if ($Verified -and ($c.RemotePort -eq $Port -or ($BypassPort -gt 0 -and $c.RemotePort -eq $BypassPort))) { $samples[$ruleId].local++ }
         } elseif (Test-ExternalAddress $c.RemoteAddress) { $samples[$ruleId].external++ }
     }
     foreach ($r in (Get-WinarterRules $Rules)) { $samples[$r.id] }
@@ -308,9 +316,13 @@ function Get-WinarterCheck([switch]$Interactive) {
     }
     $pf = Get-WinarterPF $port
     $system = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+    $bypassPort = [int]$core.bypassPort
+    $endpoints = @("127.0.0.1:$port")
+    if ($bypassPort -gt 0) { $endpoints += "127.0.0.1:$bypassPort" }
+    $urls = @($endpoints | ForEach-Object { "http://$_" })
     $envCount = 0
     foreach ($key in $variables) {
-        if ([Environment]::GetEnvironmentVariable($key,'User') -eq "http://127.0.0.1:$port") { $envCount++ }
+        if ([Environment]::GetEnvironmentVariable($key,'User') -in $urls) { $envCount++ }
     }
     # Optional local compatibility with a pre-existing proxy pause switch.
     # The adapter reads one value, never imports or executes external scripts.
@@ -323,12 +335,12 @@ function Get-WinarterCheck([switch]$Interactive) {
     $applied = $null
     if (!$core) { $applied = $false }
     elseif (!$core.compatibility) { $applied = [bool]($core.linked -and $core.online -and $core.applied -and !$core.processOff -and $db.rev -eq $core.rev) }
-    $rows = @(Get-WinarterSamples $db.policy.rules $processes ($sockets | Where-Object { $_.State -eq 'Established' }) $pf $port ($status -eq 'ready'))
+    $rows = @(Get-WinarterSamples $db.policy.rules $processes ($sockets | Where-Object { $_.State -eq 'Established' }) $pf $port ($status -eq 'ready') $bypassPort)
     $heartbeat = $null
     try { $heartbeat = Read-WinarterData (Join-Path $directory 'status.json') 4096 } catch {}
     $clock = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $state = [pscustomobject]@{
-        rev=[long]$db.rev; port=$port; status=$status; tun=$tun; system=($system.ProxyEnable -eq 1 -and $system.ProxyServer -eq "127.0.0.1:$port")
+        rev=[long]$db.rev; port=$port; bypassPort=$bypassPort; status=$status; tun=$tun; system=($system.ProxyEnable -eq 1 -and $system.ProxyServer -in $endpoints)
         envCount=$envCount; paused=$paused; linked=[bool]$db.link; applied=$applied
         pfInstalled=$pf.installed; pfRunning=$pf.running; pfDriver=$pf.driver
         rows=$rows; autostart=((Get-WinarterStartup) -eq $watchCmd)
@@ -348,7 +360,8 @@ function Get-ProxyProfile($State) {
     $envs = @{}
     if ($ready) {
         $ids = @($State.rows | Where-Object { $_.known } | ForEach-Object { $_.id })
-        $envs = Get-ProxyEnvironment $State.port
+        $endpoint = if ($State.bypassPort -gt 0) { $State.bypassPort } else { $State.port }
+        $envs = Get-ProxyEnvironment $endpoint
     }
     # Never persist browser data, process names, remote addresses or service tokens.
     [pscustomobject]@{rev=$State.rev; rules=$ids; environment=$envs}

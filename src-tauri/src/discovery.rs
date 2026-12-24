@@ -437,6 +437,9 @@ pub fn connections(v: &Value) -> Vec<Value> {
                 "id":c["id"], "host":host, "app":path, "chain":c["chains"],
                 "rule":c["rule"], "download":c["download"], "upload":c["upload"]
             });
+            if m["inboundName"] == "winarter-forward-v1" {
+                connection["forwarded"] = json!(true);
+            }
             if let Some(protocol) = m["network"]
                 .as_str()
                 .filter(|s| s.eq_ignore_ascii_case("tcp") || s.eq_ignore_ascii_case("udp"))

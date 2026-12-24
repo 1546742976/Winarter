@@ -162,7 +162,8 @@ fn open(client: &str, args: &str) -> Result<()> {
         .and_then(Path::to_str)
         .context("安装目录不可用")?;
     let stale = crate::direct::stale_launch_vars();
-    if !stale.is_empty() {
+    let redirected = crate::direct::launch_overrides();
+    if !stale.is_empty() || !redirected.is_empty() {
         use std::os::windows::process::CommandExt;
         let mut child = std::process::Command::new(client);
         child.current_dir(parent);
@@ -174,6 +175,7 @@ fn open(client: &str, args: &str) -> Result<()> {
         for key in stale {
             child.env_remove(key);
         }
+        child.envs(redirected);
         match child.spawn() {
             Ok(_) => return Ok(()),
             Err(e) if e.raw_os_error() == Some(740) => {} // let Windows handle UAC below

@@ -6,6 +6,7 @@ import {
   appRule,
   base,
   connectionDirection,
+  route,
   flowApp,
   size,
   type Action,
@@ -209,6 +210,13 @@ export function Options({ guard }: { guard: boolean }) {
   const [code, setCode] = useState("");
   const [detecting, setDetecting] = useState(false);
   const mode = state.mode.toLowerCase();
+  const unavailable =
+    !state.linked || !state.applied || !state.online
+      ? "先接入运行中的 Clash Verge，切到规则模式。"
+      : state.tun !== false
+        ? "请关闭 Clash TUN 模式。TUN 会再次接管系统流量。"
+        : "";
+  const legacy = state.legacyDirectCount || 0;
   const modeLabel =
     { rule: "规则模式", global: "全局模式", direct: "直连模式" }[mode] ||
     state.mode;
@@ -466,13 +474,62 @@ export function Options({ guard }: { guard: boolean }) {
         </Setting>
         {system.platform === "windows" && (
           <Setting
+            name="独立直连 · 绕过 Clash"
+            description={
+              p.bypassClash
+                ? !state.linked || (state.online && state.tun !== false)
+                  ? unavailable
+                  : (state.bypassStatus || "正在核对本机代理") +
+                    (state.bypassPort
+                      ? " · 127.0.0.1:" + state.bypassPort
+                      : "") +
+                    "。已绕过 " +
+                    (state.bypassCount || 0) +
+                    " 条。" +
+                    (legacy
+                      ? "仍有 " +
+                        legacy +
+                        " 条直连经过 Clash，对局结束再重开对应程序。"
+                      : "仅退出界面可保留连接。")
+                : unavailable ||
+                  "使用系统代理或代理变量的应用和网站，命中直连规则后由 Winarter 直接联网。退出 Clash 时，已绕过的连接继续传输。"
+            }
+          >
+            {p.bypassClash && (
+              <button className="link" onClick={() => navigate("网络监控")}>
+                查看连接
+              </button>
+            )}
+            <button
+              aria-label="独立直连 · 绕过 Clash"
+              aria-pressed={!!p.bypassClash}
+              disabled={!p.bypassClash && !!unavailable}
+              onClick={() =>
+                confirm(
+                  p.bypassClash ? "关闭独立直连？" : "开启独立直连？",
+                  p.bypassClash
+                    ? "恢复仍指向 Winarter 的代理设置。新连接使用原来的网络路径，已建立的连接会继续到自然结束。"
+                    : "将当前指向 Clash 的 Windows 系统代理和用户代理变量交给 Winarter 后台。直连走系统网络，代理仍交给 Clash。已有连接无法迁移，请在对局结束后重开游戏。固定代理、自带隧道和 TUN 不在接管范围内。请保持 Winarter 后台运行。",
+                  p.bypassClash ? "关闭并恢复" : "开启独立直连",
+                  () => save({ ...p, bypassClash: !p.bypassClash }),
+                )
+              }
+            >
+              {p.bypassClash ? "已开启" : "开启"}
+            </button>
+          </Setting>
+        )}
+        {system.platform === "windows" && (
+          <Setting
             name="Clash 退出时保持直连"
             description={
-              p.keepDirect
-                ? state.linked
-                  ? state.directStatus || "正在核对本机代理"
-                  : "首次接入 Clash 后开始核对本机代理。"
-                : "Clash 和加速器可以独立运行。开启后，自动处理 Clash 退出时残留的 Windows 代理设置。"
+              p.bypassClash
+                ? "独立直连已单独处理直连规则。此开关控制确认 Clash 退出后，未设置规则的请求能否直接联网。指定代理和阻断规则仍受保护。"
+                : p.keepDirect
+                  ? state.linked
+                    ? state.directStatus || "正在核对本机代理"
+                    : "首次接入 Clash 后开始核对本机代理。"
+                  : "Clash 和加速器可以独立运行。开启后，自动处理 Clash 退出时残留的 Windows 代理设置。"
             }
           >
             <button
@@ -481,9 +538,11 @@ export function Options({ guard }: { guard: boolean }) {
               onClick={() =>
                 confirm(
                   p.keepDirect ? "关闭直连恢复？" : "开启直连恢复？",
-                  p.keepDirect
-                    ? "将停止调整系统代理，并归还暂时停用的代理变量。若 Clash 仍未启动，读取这些变量的程序会连不上。"
-                    : "仅在已核实的本机 Clash 端口停止后，暂时停用指向它的系统代理和当前用户的代理变量，恢复连接后再还原。未受保护的程序也能直接联网。已打开的程序需重启才能读取新变量。保留断网保护和浏览器扩展设置。",
+                  p.bypassClash
+                    ? "仅影响没有匹配规则的请求。开启后，这些请求在确认 Clash 端口关闭时会直接联网。关闭后，只有指定直连的请求能继续通过独立直连入口联网。"
+                    : p.keepDirect
+                      ? "将停止调整系统代理，并归还暂时停用的代理变量。若 Clash 仍未启动，读取这些变量的程序会连不上。"
+                      : "仅在已核实的本机 Clash 端口停止后，暂时停用指向它的系统代理和当前用户的代理变量，恢复连接后再还原。未受保护的程序也能直接联网。已打开的程序需重启才能读取新变量。保留断网保护和浏览器扩展设置。",
                   p.keepDirect ? "关闭恢复" : "开启恢复",
                   () => save({ ...p, keepDirect: !p.keepDirect }),
                 )
@@ -640,7 +699,10 @@ export function Options({ guard }: { guard: boolean }) {
             onClick={() =>
               confirm(
                 "完全退出？",
-                "后台监控、系统保护和扩展联动将停止。",
+                "后台监控、系统保护和扩展联动将停止。" +
+                  (state.bypassPort || state.bypassCount
+                    ? "独立直连中的连接也会中断。游戏进行中请仅退出界面。"
+                    : ""),
                 "完全退出",
                 () => frame("shutdown"),
               )
@@ -656,11 +718,16 @@ export function Options({ guard }: { guard: boolean }) {
 export function Monitor() {
   const { state, query, navigate } = useApp();
   const [gamesOnly, setGamesOnly] = useState(false);
+  const [path, setPath] = useState<"all" | "bypass" | "core">("all");
   const sites = siteIndex(state.policy.rules);
   const q = siteQuery(query);
   const list = state.connections.filter(
     (c) =>
       (!gamesOnly || c.gameApp) &&
+      (path === "all" ||
+        (path === "bypass"
+          ? c.bypass
+          : !c.bypass && connectionDirection(c) === "direct")) &&
       (siteMatches(c.host, q) ||
         connectionText(c).includes(query.trim().toLowerCase())),
   );
@@ -678,6 +745,19 @@ export function Monitor() {
       <div className="heading">
         <h1>网络监控</h1>
         <small>{state.connectionCount} 条活跃连接</small>
+        {(state.policy.bypassClash ||
+          !!state.bypassCount ||
+          path !== "all") && (
+          <select
+            value={path}
+            aria-label="直连路径"
+            onChange={(e) => setPath(e.target.value as typeof path)}
+          >
+            <option value="all">全部路径</option>
+            <option value="bypass">绕过 Clash</option>
+            <option value="core">经 Clash 直连</option>
+          </select>
+        )}
         {(gamesOnly || state.accelerators?.some((p) => p.running)) && (
           <>
             <button
@@ -700,7 +780,10 @@ export function Monitor() {
       <Trend />
       {traffic.controls}
       <p className="muted">
-        仅显示内核观察到的连接，最多展示 1000 条。短连接可能未被采集。
+        {state.policy.bypassClash || !!state.bypassCount
+          ? "绕过 Clash 的连接由 Winarter 保持。经 Clash 直连的连接会随内核退出而中断。"
+          : "仅显示内核观察到的连接。"}{" "}
+        最多展示 1000 条。短连接可能未被采集。
       </p>
       <section className="monitor">
         <div className="header">
@@ -732,7 +815,7 @@ export function Monitor() {
             </span>
             <span title={c.chain?.join(" ← ")}>
               {connectionDirection(c) === "direct"
-                ? "直连"
+                ? route(c)
                 : (connectionDirection(c) === "proxy" ? "代理 · " : "") +
                   (c.chain?.join(" ← ") || "未识别")}
             </span>

@@ -12,9 +12,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod bypass;
 #[cfg(debug_assertions)]
 mod fixture;
 mod windows;
+pub(crate) use windows::core_owner;
 
 const FILE: &str = "direct-lease.json";
 const GRACE: Duration = Duration::from_secs(3);
@@ -22,6 +24,7 @@ const GRACE: Duration = Duration::from_secs(3);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Input {
     pub enabled: bool,
+    pub bypass: bool,
     pub online: bool,
     pub applied: bool,
     pub port: u16,
@@ -67,6 +70,7 @@ struct Settings {
 trait Desktop {
     fn settings(&self, port: u16) -> Result<Settings>;
     fn apply(&self, port: u16, fields: Fields, restore: bool) -> Result<()>;
+    fn redirect(&self, from: u16, to: u16, fields: Fields) -> Result<()>;
     fn wants_proxy(&self) -> bool;
 }
 
@@ -99,7 +103,7 @@ impl Lease {
             // only. Never switch a dead LAN proxy back on.
             let mut back = self.restore(self.port, desktop.settings(self.port)?);
             back.lan = 0;
-            if back.vars != 0 {
+            if back.vars != 0 && !windows::foreign_listener(self.port) {
                 desktop.apply(self.port, back, true)?;
             }
         }
@@ -288,6 +292,7 @@ pub(crate) fn cleanup() -> Result<()> {
     if std::env::var_os("WINARTER_TEST_ROOT").is_some() {
         return Ok(());
     }
+    bypass::cleanup(&windows::User)?;
     Lease::load()?.relinquish(&windows::User)
 }
 
@@ -314,6 +319,10 @@ pub(crate) fn stale_launch_vars() -> Vec<&'static str> {
         .collect()
 }
 
+pub(crate) fn launch_overrides() -> Vec<(&'static str, String)> {
+    bypass::launch_overrides(&windows::User).unwrap_or_default()
+}
+
 // Registry notifications and slow loopback probes must not delay WFP
 // heartbeats, browser protection or game detection.
 pub(crate) fn watch(engine: Arc<Mutex<Engine>>, done: Arc<AtomicBool>) {
@@ -328,6 +337,11 @@ pub(crate) fn watch(engine: Arc<Mutex<Engine>>, done: Arc<AtomicBool>) {
         desktop
     };
     let mut monitor = Monitor::default();
+    let mut gateway = bypass::Manager::default();
+    let Ok(hub) = engine.lock().map(|e| e.gateway.clone()) else {
+        return;
+    };
+    let mut was_bypass = false;
     while !done.load(Ordering::Relaxed) {
         let Ok(input) = engine.lock().map(|e| e.direct_input()) else {
             return;
@@ -337,19 +351,40 @@ pub(crate) fn watch(engine: Arc<Mutex<Engine>>, done: Arc<AtomicBool>) {
                 .lock()
                 .is_ok_and(|e| !e.exiting && e.direct_input() == input)
         };
-        let result = monitor.poll(input, desktop, current).unwrap_or_else(|_| {
+        let route = (|| -> Result<_> {
+            if input.bypass && !was_bypass && input.online && Lease::load()?.suspended {
+                monitor.last_check = None;
+                monitor.poll(input, desktop, current)?;
+            }
+            gateway.poll(input, desktop, &hub, &current)
+        })();
+        if input.bypass != was_bypass {
             monitor.last_check = None;
-            Some("直连设置未确认，请检查 Windows 代理".into())
-        });
-        if let Some(status) = result {
-            if let Ok(mut e) = engine.lock() {
-                if e.direct_input() == input {
+        }
+        was_bypass = input.bypass;
+        let ok = route.is_ok();
+        let (port, info) =
+            route.unwrap_or_else(|_| (0, "独立直连设置未确认，请检查 Windows 代理".to_owned()));
+        let result = if input.bypass || !ok {
+            Some(String::new())
+        } else {
+            monitor.poll(input, desktop, current).unwrap_or_else(|_| {
+                monitor.last_check = None;
+                Some("直连设置未确认，请检查 Windows 代理".into())
+            })
+        };
+        if let Ok(mut e) = engine.lock() {
+            if e.direct_input() == input {
+                if let Some(status) = result {
                     e.direct_status = status;
                 }
+                e.bypass_port = port;
+                e.bypass_status = info;
             }
         }
         std::thread::sleep(Duration::from_secs(1));
     }
+    let _ = bypass::park(desktop);
 }
 
 #[cfg(test)]
@@ -360,6 +395,7 @@ mod tests {
         (
             Input {
                 enabled: true,
+                bypass: false,
                 online: true,
                 applied: true,
                 port: 7897,

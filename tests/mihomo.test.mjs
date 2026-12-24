@@ -435,6 +435,21 @@ test(
         state = await rpc("link", { rev: state.rev });
         assert.ok(state.applied, state.fault);
         if (process.platform === "win32") {
+          const { bypassTest } = await import("./bypass.mjs");
+          await bypassTest({
+            t,
+            rpc,
+            base,
+            start,
+            stop,
+            call,
+            target,
+            port,
+            policy,
+            script,
+            mockSettings,
+          });
+          state = await rpc("state");
           const { coexistTest } = await import("./game-relay.mjs");
           await coexistTest({ home, port, target, rpc, policy, t });
           state = await rpc("state");
@@ -1130,7 +1145,120 @@ test(
         t.diagnostic(
           "Offline: reattach, outage signal, disable protection, clear history and restore passed",
         );
-        await rpc("shutdown");
+        if (windows) {
+          stopped.clear();
+          const originalProfile = {
+            ...base,
+            rules: [
+              "IP-CIDR,127.0.0.1/32,Route,no-resolve",
+              "DOMAIN,domain-first.test,Fallback",
+              "AND,((PROCESS-NAME," +
+                basename(process.execPath) +
+                "),(DOMAIN,logic.test)),Preferred",
+              "PROCESS-NAME,winarter.exe,REJECT",
+              "PROCESS-NAME-REGEX,(?i)^node[.]exe$,Backup",
+              "PROCESS-PATH," + process.execPath + ",Fallback",
+              ...base.rules,
+            ],
+          };
+          writeFileSync(
+            runtime,
+            JSON.stringify(
+              servicePipe
+                ? { ...originalProfile, "external-controller": "" }
+                : originalProfile,
+            ),
+          );
+          await start(originalProfile);
+          const { shutdownTest } = await import("./bypass.mjs");
+          await shutdownTest({
+            t,
+            rpc,
+            worker,
+            port,
+            mockSettings,
+            call,
+            target,
+          });
+          await stop();
+          const second = spawn(desktop, ["--worker"], {
+            env: { ...process.env, WINARTER_TEST_ROOT: home },
+            windowsHide: true,
+          });
+          try {
+            for (let i = 0; i < 75; i++) {
+              await wait(125);
+              const next = JSON.parse(readFileSync(service, "utf8"));
+              if (next.token && next.token !== ep.token) {
+                Object.assign(ep, next);
+                break;
+              }
+            }
+            let offline = await rpc("state");
+            for (let i = 0; i < 55 && !offline.bypassPort; i++) {
+              await wait(150);
+              offline = await rpc("state");
+            }
+            assert.equal(offline.online, false);
+            assert.ok(offline.bypassPort, offline.bypassStatus);
+            const getOffline = (name) =>
+              new Promise((resolve, reject) => {
+                const auth = name + ":" + target;
+                const req = request(
+                  {
+                    host,
+                    port: offline.bypassPort,
+                    path: "http://" + auth + "/",
+                    headers: { Host: auth },
+                    agent: false,
+                    timeout: 6000,
+                  },
+                  (res) => {
+                    let body = "";
+                    res.on("data", (chunk) => {
+                      body += chunk;
+                    });
+                    res.on("end", () => resolve([res.statusCode, body]));
+                  },
+                );
+                req.on("timeout", () =>
+                  req.destroy(Error("cold start timeout")),
+                );
+                req.on("error", reject);
+                req.end();
+              });
+            assert.deepEqual(await getOffline("site.test"), [200, "DIRECT"]);
+            assert.equal((await getOffline("scoped.test"))[0], 403);
+            const foreign = createStreamServer((client) => client.destroy());
+            try {
+              foreign.listen(port, host);
+              await once(foreign, "listening");
+              const exited = once(second, "exit", {
+                signal: AbortSignal.timeout(12000),
+              });
+              await rpc("shutdown");
+              await exited;
+              const after = JSON.parse(readFileSync(mockSettings, "utf8"));
+              assert.deepEqual(after.settings.active, { lan: 0, vars: 0 });
+              t.diagnostic(
+                "No proxy setting pointed at a foreign listener on the former core port",
+              );
+            } finally {
+              foreign.close();
+            }
+            t.diagnostic(
+              "Offline worker restart preserved direct websites and blocked a proxy-only site",
+            );
+          } finally {
+            if (second.exitCode === null) {
+              const end = once(second, "exit");
+              second.kill();
+              await end;
+            }
+          }
+        } else {
+          await rpc("shutdown");
+        }
         t.diagnostic(
           "Worker: attach, regenerate subscription, missing node, protect external edits, restore and unlink passed",
         );

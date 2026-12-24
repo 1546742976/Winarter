@@ -164,10 +164,13 @@ pub fn serve() -> Result<()> {
     let engine = Arc::new(Mutex::new(engine));
     let exit = Arc::new(AtomicBool::new(false));
     #[cfg(windows)]
-    {
+    let direct_thread = {
         let watcher = engine.clone();
         let quit = exit.clone();
-        std::thread::spawn(move || crate::direct::watch(watcher, quit));
+        std::thread::spawn(move || crate::direct::watch(watcher, quit))
+    };
+    #[cfg(windows)]
+    {
         let games = engine.clone();
         let done = exit.clone();
         std::thread::spawn(move || {
@@ -276,6 +279,8 @@ pub fn serve() -> Result<()> {
     }
     // A normal stop releases browser protection. An unexpected crash must
     // not silently clear active site blocks just because the port is gone.
+    #[cfg(windows)]
+    let _ = direct_thread.join();
     storage::save("service.json", &Endpoint::default())?;
     Ok(())
 }

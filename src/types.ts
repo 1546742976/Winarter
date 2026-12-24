@@ -21,6 +21,7 @@ export type Policy = {
   lastResort: Action;
   protect: boolean;
   keepDirect?: boolean;
+  bypassClash?: boolean;
   history: boolean;
   historyPaused: boolean;
 };
@@ -42,6 +43,8 @@ export type Connection = {
   download: number;
   upload: number;
   rule: string;
+  bypass?: boolean;
+  forwarded?: boolean;
   network?: "tcp" | "udp";
   sourcePort?: number;
   destinationPort?: number;
@@ -82,6 +85,11 @@ export type State = {
   linked: boolean;
   pendingSync?: boolean;
   directStatus?: string;
+  bypassPort?: number;
+  bypassStatus?: string;
+  bypassCount?: number;
+  legacyDirectCount?: number;
+  tun?: boolean | null;
   online: boolean;
   applied: boolean;
   mode: string;
@@ -214,7 +222,11 @@ export function trafficLabel(list: Connection[]) {
   return directions.has("other") ? "其他" : "未识别";
 }
 export const route = (c: Connection) =>
-  c.chain?.[0] === "DIRECT" ? "直连" : c.chain?.[0] || "未知";
+  c.bypass
+    ? "绕过 Clash"
+    : connectionDirection(c) === "direct"
+      ? "经 Clash 直连"
+      : c.chain?.[0] || "未知";
 export function observed(list: Connection[]) {
   const names = [...new Set(list.map(route))];
   return !names.length

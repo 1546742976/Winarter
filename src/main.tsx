@@ -337,7 +337,9 @@ function App() {
               {state.pendingSync
                 ? "设置已保存在本机，Clash 恢复后自动同步。"
                 : "Clash 离线，仍可使用加速器和编辑规则。"}
-              {state.policy.keepDirect && state.directStatus}
+              {state.policy.bypassClash
+                ? state.bypassStatus
+                : state.policy.keepDirect && state.directStatus}
               <button className="link push" onClick={() => navigate("设置")}>
                 查看设置
                 <ChevronRight size={14} />

@@ -173,6 +173,74 @@ fn inject(base: &Value, lines: &[String]) -> Result<Value> {
     }
     Ok(cfg)
 }
+
+// Kept separate from Link/Db. Listener passwords exist only for the current
+// worker and must never appear in state.json or in a subscription script.
+#[derive(Clone, Default)]
+pub(crate) struct Forward {
+    #[cfg(windows)]
+    pub lane: Option<std::sync::Arc<crate::gateway::Lane>>,
+}
+impl Forward {
+    fn prepare(
+        policy: Option<&Policy>,
+        _lines: &[String],
+        _mode: &Value,
+        _base: &Value,
+    ) -> Result<Self> {
+        if policy.is_some_and(|p| p.bypass_clash) {
+            #[cfg(not(windows))]
+            bail!("独立直连当前支持 Windows");
+            #[cfg(windows)]
+            {
+                // TUN can be turned on externally after opt-in. Keep normal
+                // rule editing available while independent routing is paused.
+                if _mode["tun"]["enable"] != false {
+                    return Ok(Self::default());
+                }
+                return Ok(Self {
+                    lane: Some(std::sync::Arc::new(crate::gateway::Lane::new(
+                        _lines, _base,
+                    )?)),
+                });
+            }
+        }
+        Ok(Self::default())
+    }
+    pub(crate) fn active(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.lane.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+    pub(crate) fn verify(&self, _port: u16) -> Result<()> {
+        #[cfg(windows)]
+        if let Some(lane) = &self.lane {
+            lane.verify(_port)?;
+        }
+        Ok(())
+    }
+    fn config(&self, base: &Value, lines: &[String]) -> Result<Value> {
+        let cfg = inject(base, lines)?;
+        #[cfg(windows)]
+        if let Some(lane) = &self.lane {
+            let mut cfg = cfg;
+            lane.decorate(&mut cfg)?;
+            return Ok(cfg);
+        }
+        Ok(cfg)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Live<'a> {
+    pub lines: &'a [String],
+    pub forward: &'a Forward,
+}
 // The per-profile script is run again when Verge rebuilds a subscription.
 // Keep the original function scoped, and resolve names against the new subscription.
 pub fn script(original: &str, policy: &Policy) -> Result<String> {
@@ -237,11 +305,15 @@ fn matches_live(api: &Controller, lines: &[String]) -> Result<bool> {
 
 // A session is a RAM-only replacement for our own sub-rule. It never goes
 // into the subscription script, backups, export or state.json.
-pub(crate) fn game_routes(
+pub(crate) enum Session<'a> {
+    Games(Option<&'a [String]>),
+    Shutdown,
+}
+pub(crate) fn session(
     api: &Controller,
     link: &Link,
-    stable: &[String],
-    temporary: Option<&[String]>,
+    stable: Live<'_>,
+    edit: Session<'_>,
 ) -> Result<()> {
     let owned = || -> Result<()> {
         let p = current()?;
@@ -257,7 +329,7 @@ pub(crate) fn game_routes(
     let mut base = runtime()?;
     let entry = ENTRY.replace(KEY, SESSION);
     ensure!(
-        !stable.is_empty()
+        (!stable.lines.is_empty() || stable.forward.active())
             && base["sub-rules"].get(SESSION).is_none()
             && !base["rules"]
                 .as_array()
@@ -265,10 +337,14 @@ pub(crate) fn game_routes(
         "游戏子规则名称冲突"
     );
     strip(&mut base, true)?;
-    let stable_config = inject(&base, stable)?;
-    let mut proposed = stable_config.clone();
+    let stable_config = stable.forward.config(&base, stable.lines)?;
+    let mut proposed = match edit {
+        Session::Shutdown => inject(&base, stable.lines)?,
+        Session::Games(_) => stable_config.clone(),
+    };
     let mut expected = KEY;
-    if let Some(lines) = temporary {
+    if let Session::Games(Some(lines)) = edit {
+        ensure!(!stable.lines.is_empty(), "未配置游戏规则");
         let config = api.get("/configs")?;
         ensure!(
             config["mode"]
@@ -288,13 +364,22 @@ pub(crate) fn game_routes(
     let live = api.get("/rules")?;
     let first = &live["rules"][0];
     ensure!(
-        (first["proxy"] == KEY || first["proxy"] == SESSION) && first["extra"]["disabled"] != true,
+        (stable.lines.is_empty() && matches!(edit, Session::Shutdown) && matches_live(api, &[])?)
+            || ((first["proxy"] == KEY || first["proxy"] == SESSION)
+                && first["extra"]["disabled"] != true),
         "当前首条规则不属于 Winarter"
     );
     owned()?;
     let result = api.reload(&proposed).and_then(|_| {
         let live = api.get("/rules")?;
-        ensure!(live["rules"][0]["proxy"] == expected, "游戏端口加载未确认");
+        ensure!(
+            if stable.lines.is_empty() {
+                matches_live(api, &[])?
+            } else {
+                live["rules"][0]["proxy"] == expected
+            },
+            "临时分流配置未确认"
+        );
         owned()
     });
     if result.is_err() && owned().is_ok() {
@@ -340,6 +425,7 @@ pub struct Applied {
     pub link: Option<Link>,
     pub warnings: Vec<String>,
     pub lines: Vec<String>,
+    pub(crate) forward: Forward,
 }
 // Verge rebuilds its generated YAML on activation. Until then an old entry
 // can remain there even after we restored the script and live config.
@@ -401,10 +487,10 @@ pub fn detach_offline(old: &Option<Link>, commit: impl FnOnce() -> Result<()>) -
     let _ = storage::save("pending.json", &Value::Null);
     Ok(())
 }
-pub fn apply(
+pub(crate) fn apply(
     old: &Option<Link>,
     policy: Option<&Policy>,
-    previous: Option<&[String]>,
+    previous: Option<Live<'_>>,
     failed: &mut HashSet<String>,
     commit: impl FnOnce(&Applied) -> Result<()>,
 ) -> Result<Applied> {
@@ -453,7 +539,9 @@ pub fn apply(
         original: original.clone(),
         installed: after.clone(),
     });
+    let forward = Forward::prepare(policy, &lines, &mode, &base)?;
     let done = Applied {
+        forward,
         link,
         warnings,
         lines,
@@ -465,9 +553,9 @@ pub fn apply(
         rollback = base.clone();
     }
     if let Some(prev) = previous {
-        rollback = inject(&base, prev)?
+        rollback = prev.forward.config(&base, prev.lines)?
     }
-    let proposed = inject(&base, &done.lines)?;
+    let proposed = done.forward.config(&base, &done.lines)?;
     // Save only the user's extension script. Do not duplicate proxy credentials or subscription URLs.
     if old.is_none() || policy.is_none() {
         snapshot(&profile, original, &runtime()?)?
@@ -485,9 +573,17 @@ pub fn apply(
         fs::read_to_string(&profile.path)? == before && current()?.id == profile.id,
         "订阅刚刚发生变动，已取消"
     );
-    storage::write(&profile.path, after.as_bytes())?;
+    if after != before {
+        storage::write(&profile.path, after.as_bytes())?;
+    }
     let outcome = (|| -> Result<()> {
         api.reload(&proposed)?;
+        done.forward.verify(
+            mode["mixed-port"]
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .unwrap_or(0),
+        )?;
         ensure!(matches_live(&api, &done.lines)?, "内核未加载预期规则");
         ensure!(
             current()?.id == profile.id && fs::read_to_string(&profile.path)? == after,
@@ -501,7 +597,9 @@ pub fn apply(
         {
             bail!("订阅并发变化，请检查脚本备份并重新激活原订阅")
         }
-        storage::write(&profile.path, before.as_bytes())?;
+        if after != before {
+            storage::write(&profile.path, before.as_bytes())?;
+        }
         if api.reload(&rollback).is_err() {
             bail!("脚本已恢复，内核状态未确认，请重新激活订阅。{e}")
         }

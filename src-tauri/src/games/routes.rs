@@ -5,7 +5,7 @@ use crate::{
     verge::{self, Link},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
@@ -40,37 +40,51 @@ fn engine_owner<'a>(policy: &'a Policy, device: &Accelerator) -> Option<&'a Rule
     Some(rule)
 }
 
-// Insert the relay just after the effective game rule. Keep the compiled
-// destination (including named group fallback) and existing website order.
-fn expand(
-    policy: &Policy,
-    stable: &[String],
-    devices: &[Accelerator],
-    mixed: u16,
-) -> Option<(Vec<String>, Vec<String>)> {
-    if stable.len() != policy.rules.iter().filter(|r| !r.disabled).count() {
-        return None;
+// Derive once from the verified game session. Both the live Clash rules
+// and the independent endpoint must honor the same process/port scope.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Scope {
+    app: String,
+    network: Option<(&'static str, u16)>,
+}
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Inherited(BTreeMap<String, BTreeSet<Scope>>);
+impl Inherited {
+    #[cfg(windows)]
+    pub(crate) fn matches_tcp(&self, id: &str, app: &str, port: u16) -> bool {
+        self.0.get(id).is_some_and(|rows| {
+            rows.iter().any(|r| {
+                r.app.eq_ignore_ascii_case(app) && r.network.is_none_or(|p| p == ("tcp", port))
+            })
+        })
     }
-    let mut result = Vec::new();
-    let mut ids = Vec::new();
-    for (rule, line) in policy.rules.iter().filter(|r| !r.disabled).zip(stable) {
-        result.push(line.clone());
+}
+
+pub(crate) fn inherited(policy: &Policy, devices: &[Accelerator], mixed: u16) -> Inherited {
+    let mut result = Inherited::default();
+    if devices.is_empty() {
+        return result;
+    }
+    for rule in policy
+        .rules
+        .iter()
+        .filter(|r| !r.disabled && (r.game_ports || r.accelerator_bypass))
+    {
         if rule.accelerator_bypass {
-            let routes: BTreeSet<_> = devices
+            for d in devices
                 .iter()
                 .filter(|d| engine_owner(policy, d) == Some(rule))
-                .map(|d| format!("PROCESS-PATH,{},DIRECT", d.app))
-                .collect();
-            if !routes.is_empty() {
-                result.extend(routes);
-                ids.push(rule.id.clone());
+            {
+                result.0.entry(rule.id.clone()).or_default().insert(Scope {
+                    app: d.app.clone(),
+                    network: None,
+                });
             }
             continue;
         }
-        if !rule.game_ports || !rule.domain.is_empty() {
+        if !rule.domain.is_empty() {
             continue;
         }
-        let target = line.strip_prefix(&rule.condition())?.strip_prefix(',')?;
         for booster in devices
             .iter()
             .filter(|p| p.running && !p.ambiguous && p.games.len() == 1)
@@ -97,26 +111,59 @@ fn expand(
             {
                 continue;
             }
-            let mut source = rule.clone();
-            source.app = booster.app.clone();
             for p in &game.ports {
-                if p.port <= 1023 || mixed == p.port || !matches!(p.network, "tcp" | "udp") {
-                    continue;
+                if p.port > 1023 && mixed != p.port && matches!(p.network, "tcp" | "udp") {
+                    result.0.entry(rule.id.clone()).or_default().insert(Scope {
+                        app: booster.app.clone(),
+                        network: Some((p.network, p.port)),
+                    });
                 }
-                let extra = format!(
-                    "AND,(({}),(NETWORK,{}),(DST-PORT,{})),{target}",
-                    source.condition(),
-                    p.network,
-                    p.port
-                );
-                if !ids.contains(&rule.id) {
-                    ids.push(rule.id.clone())
-                }
-                result.push(extra);
             }
         }
     }
-    (!ids.is_empty()).then_some((result, ids))
+    result
+}
+
+fn compile_routes(
+    policy: &Policy,
+    stable: &[String],
+    derived: &Inherited,
+) -> Option<(Vec<String>, Vec<String>)> {
+    if derived.0.is_empty() || stable.len() != policy.rules.iter().filter(|r| !r.disabled).count() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    let mut ids = Vec::new();
+    for (rule, line) in policy.rules.iter().filter(|r| !r.disabled).zip(stable) {
+        lines.push(line.clone());
+        let Some(links) = derived.0.get(&rule.id) else {
+            continue;
+        };
+        let target = line.strip_prefix(&rule.condition())?.strip_prefix(',')?;
+        ids.push(rule.id.clone());
+        for link in links {
+            let mut source = rule.clone();
+            source.app = link.app.clone();
+            let condition = source.condition();
+            lines.push(match link.network {
+                Some((network, port)) => {
+                    format!("AND,(({condition}),(NETWORK,{network}),(DST-PORT,{port})),{target}")
+                }
+                None => format!("{condition},{target}"),
+            });
+        }
+    }
+    Some((lines, ids))
+}
+
+#[cfg(test)]
+fn expand(
+    policy: &Policy,
+    stable: &[String],
+    devices: &[Accelerator],
+    mixed: u16,
+) -> Option<(Vec<String>, Vec<String>)> {
+    compile_routes(policy, stable, &inherited(policy, devices, mixed))
 }
 
 #[derive(Default)]
@@ -146,12 +193,11 @@ impl Routes {
         &mut self,
         api: &Controller,
         link: &Link,
-        stable: &[String],
+        stable: verge::Live<'_>,
         policy: &Policy,
-        devices: &[Accelerator],
-        mixed: u16,
+        derived: &Inherited,
     ) {
-        let desired = expand(policy, stable, devices, mixed);
+        let desired = compile_routes(policy, stable.lines, derived);
         let next = desired.as_ref().map(|x| &x.0);
         if self.present == next.is_some() && self.installed.as_ref() == next {
             self.retry = None;
@@ -164,7 +210,12 @@ impl Routes {
         {
             return;
         }
-        match verge::game_routes(api, link, stable, next.map(Vec::as_slice)) {
+        match verge::session(
+            api,
+            link,
+            stable,
+            verge::Session::Games(next.map(Vec::as_slice)),
+        ) {
             Ok(()) => {
                 self.reset();
                 if let Some((lines, ids)) = desired {
@@ -184,9 +235,14 @@ impl Routes {
             }
         }
     }
-    pub fn stop(&mut self, api: &Controller, link: &Link, stable: &[String]) -> anyhow::Result<()> {
-        if self.present {
-            verge::game_routes(api, link, stable, None)?;
+    pub fn stop(
+        &mut self,
+        api: &Controller,
+        link: &Link,
+        stable: verge::Live<'_>,
+    ) -> anyhow::Result<()> {
+        if self.present || stable.forward.active() {
+            verge::session(api, link, stable, verge::Session::Shutdown)?;
         }
         self.reset();
         Ok(())

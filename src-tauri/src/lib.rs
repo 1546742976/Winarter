@@ -6,6 +6,8 @@ mod direct;
 pub mod discovery;
 pub mod engine;
 pub mod games;
+#[cfg(windows)]
+mod gateway;
 pub mod guard;
 pub mod http;
 pub mod mcp;

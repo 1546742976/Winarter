@@ -76,6 +76,13 @@ test("traffic filters separate app settings from observed routes", () => {
     { chain: ["Node", "Proxy"] },
   ];
   assert.deepEqual([...model.trafficDirections(flows)], ["direct", "proxy"]);
+  assert.equal(model.route(flows[0]), "经 Clash 直连");
+  assert.equal(model.route({ ...flows[0], bypass: true }), "绕过 Clash");
+  assert.equal(model.route(flows[1]), "Node");
+  assert.equal(
+    model.connectionDirection({ ...flows[0], bypass: true }),
+    "direct",
+  );
   assert.equal(model.trafficLabel(flows), "直连 / 代理");
   assert.equal(model.trafficLabel([]), "暂无连接");
   assert.equal(model.connectionDirection({ chain: null }), "unset");

@@ -45,6 +45,10 @@ try {
     Assert-ProxyTest ($rows.Count -eq 2 -and $rows[0].processes -eq 1 -and $rows[0].local -eq 2 -and $rows[0].external -eq 1 -and $rows[0].pf) 'per-path TCP counts'
     Assert-ProxyTest ($rows[1].processes -eq 1 -and $rows[1].local -eq 0 -and $rows[1].external -eq 1 -and !$rows[1].pf) 'path exception, IPv6 and exclusions'
     Assert-ProxyTest (!(Get-WinarterSamples $rules $procs $sockets $pf 7897 $false)[0].local) 'unverified port is not credited'
+    Assert-ProxyTest ((Get-WinarterSamples $rules $procs $sockets $pf 7897 $true 9999)[0].local -eq 3) 'new Winarter listener and legacy core sessions'
+    $gateway=@{LocalAddress='127.0.0.1';LocalPort=9999;OwningProcess=15}
+    Assert-ProxyTest ((Get-WinarterGateway @($gateway) 15 9999) -eq 9999) 'verified worker port'
+    Assert-ProxyTest ((Get-WinarterGateway @($gateway) 16 9999) -eq 0) 'another process cannot claim the worker port'
     $listener=@{OwningProcess=4;LocalAddress='127.0.0.1';LocalPort=7897}
     Assert-ProxyTest ((Test-WinarterCore @($listener) $procs 7897) -eq 'owned') 'core owner'
     $listener.OwningProcess=5
@@ -65,12 +69,15 @@ try {
     $state=[pscustomobject]@{rows=$rows;port=7897;status='ready';rev=1;linked=$true;applied=$true;paused=$false}
     $plan=Get-ProxyProfile $state
     Assert-ProxyTest ($plan.rules.Count -eq 1 -and $plan.rules[0] -eq '4' -and $plan.environment.Count -eq 5 -and !$plan.environment.NO_PROXY) 'process-only launch config'
+    $state | Add-Member -NotePropertyName bypassPort -NotePropertyValue 9999
+    Assert-ProxyTest ((Get-ProxyProfile $state).environment.HTTPS_PROXY -eq 'http://127.0.0.1:9999') 'launch routes site exceptions before proxy'
     $check=@{state=$state;rules=@(Get-WinarterRules $rules)}
     Save-WinarterProfile $check
     Export-WinarterPF $check
     $pfFile=Read-WinarterData (Join-Path $directory 'proxifyre-rule.json')
     Assert-ProxyTest ($pfFile.appNames.Count -eq 1 -and !$pfFile.includeChildren -and $pfFile.socks5ProxyEndpoint -eq '127.0.0.1:7897') 'bounded ProxiFyre export'
     $state.port=27340
+    $state.bypassPort=0
     Save-WinarterProfile $check
     $file=Join-Path $directory 'profiles.json'
     Assert-ProxyTest ((Read-WinarterData $file).environment.HTTPS_PROXY -eq 'http://127.0.0.1:27340') 'atomic port refresh'

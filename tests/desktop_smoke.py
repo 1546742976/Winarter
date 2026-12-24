@@ -410,6 +410,34 @@ def test(home):
             expect(page.locator('.gameHint')).to_contain_text('古怪加速器')
             print('Game library, auto selection, client switching, shortcuts, flow filter and port ownership passed')
             tab('设置')
+            bypass=button('独立直连 · 绕过 Clash')
+            expect(bypass).to_be_disabled()
+            client_view.update(online=True,applied=True,linked=True,tun=True)
+            expect(page.get_by_text('请关闭 Clash TUN 模式。',exact=False)).to_be_visible()
+            expect(bypass).to_be_disabled()
+            client_view['tun']=False
+            expect(bypass).to_be_enabled()
+            bypass.click()
+            expect(dialog).to_contain_text('已有连接无法迁移')
+            dialog.get_by_role('button',name='关闭',exact=True).click()
+            # Only the view is simulated here. tests/bypass.mjs holds actual
+            # sockets over a core restart and checks the original client.
+            client_view['bypassCount']=1
+            flows.append(dict(id='independent',app=client,host='bypass.test',bypass=True,network='tcp',sourcePort=55520,
+                              destinationPort=443,chain=['DIRECT'],rule='Winarter',download=400,upload=120))
+            tab('网络监控')
+            paths=page.get_by_label('直连路径',exact=True)
+            paths.select_option('bypass')
+            expect(page.locator('.monitor')).to_contain_text('bypass.test')
+            expect(page.locator('.monitor')).not_to_contain_text('node.test')
+            paths.select_option('core')
+            expect(page.locator('.monitor')).not_to_contain_text('bypass.test')
+            expect(page.locator('.monitor')).to_contain_text('经 Clash 直连')
+            paths.select_option('all')
+            client_view.clear()
+            flows.pop()
+            tab('设置')
+            print('Independent routing availability, TUN gate and two live path filters passed')
             keep=button('Clash 退出时保持直连')
             prior_rules=rpc({'op':'state'})['policy']['rules']
             expect(keep).to_have_attribute('aria-pressed','false')

@@ -47,6 +47,7 @@ pub struct Engine {
     game_sample: Option<(Instant, games::Report)>,
     accelerators: Vec<Accelerator>,
     routes: Routes,
+    forward: verge::Forward,
     history: Vec<String>,
     active_ids: HashSet<String>,
     history_fault: bool,
@@ -61,6 +62,10 @@ pub struct Engine {
     fault: String,
     guard: String,
     pub(crate) direct_status: String,
+    #[cfg(windows)]
+    pub(crate) gateway: crate::gateway::Hub,
+    pub(crate) bypass_port: u16,
+    pub(crate) bypass_status: String,
     applied: bool,
     retry: Option<Instant>,
     conflicts: Value,
@@ -157,6 +162,13 @@ impl Engine {
     }
     fn save_policy(&mut self, mut p: Policy, linked: bool, local_edit: bool) -> Result<()> {
         p.normalize()?;
+        if p.bypass_clash && !self.db.policy.bypass_clash {
+            ensure!(
+                cfg!(windows) && linked && self.online,
+                "请先接入运行中的 Windows Clash Verge"
+            );
+            ensure!(self.tun == Some(false), "请先关闭 Clash 的 TUN 模式");
+        }
         let preferences_only = linked == self.db.link.is_some() && self.preferences_only(&p);
         let mut next = self.db.clone();
         next.policy = p;
@@ -185,7 +197,10 @@ impl Engine {
             let mut staged = next.clone();
             staged.pending_sync = false;
             let previous = if self.applied {
-                Some(self.db.lines.as_slice())
+                Some(verge::Live {
+                    lines: &self.db.lines,
+                    forward: &self.forward,
+                })
             } else {
                 None
             };
@@ -201,6 +216,7 @@ impl Engine {
                 },
             )?;
             next = staged;
+            self.forward = done.forward;
             self.alerts = done.warnings;
             self.applied = linked;
             self.routes.reset();
@@ -280,7 +296,10 @@ impl Engine {
                 } else {
                     false
                 };
-                if self.db.pending_sync || lines != self.db.lines || changed {
+                let needs_forward = self.db.policy.bypass_clash
+                    && self.tun == Some(false)
+                    && (!self.forward.active() || self.forward.verify(self.mixed_port).is_err());
+                if self.db.pending_sync || lines != self.db.lines || changed || needs_forward {
                     self.applied = false;
                 }
                 if self.applied {
@@ -299,8 +318,19 @@ impl Engine {
         }
         let raw = api.get("/connections")?;
         self.conns = discovery::connections(&raw);
+        self.record_traffic([number(&raw["downloadTotal"]), number(&raw["uploadTotal"])]);
+        Ok(())
+    }
+    fn record_traffic(&mut self, totals: [u64; 2]) {
+        #[cfg(windows)]
+        let totals = {
+            let bytes = self.gateway.merge(&mut self.conns);
+            [
+                totals[0].saturating_add(bytes[0]),
+                totals[1].saturating_add(bytes[1]),
+            ]
+        };
         let now = Instant::now();
-        let totals = [number(&raw["downloadTotal"]), number(&raw["uploadTotal"])];
         if let Some(last) = self.last {
             let secs = now.duration_since(last).as_secs_f64().max(0.01);
             for (i, total) in totals.iter().enumerate() {
@@ -310,7 +340,6 @@ impl Engine {
         self.last = Some(now);
         self.totals = totals;
         self.observe_hosts();
-        Ok(())
     }
     fn observe_hosts(&mut self) {
         // A long-lived connection must not re-create a cleared entry on each tick.
@@ -375,6 +404,20 @@ impl Engine {
                 fields.remove("loopback");
             }
         }
+        let derived = games::inherited(&self.db.policy, &self.accelerators, self.mixed_port);
+        #[cfg(windows)]
+        self.gateway.publish(
+            self.direct_input().bypass,
+            self.db.rev,
+            &self.db.policy,
+            &self.db.lines,
+            if self.online && self.applied {
+                self.forward.lane.clone()
+            } else {
+                None
+            },
+            &derived,
+        );
         if !self.online || !self.applied {
             return;
         }
@@ -388,18 +431,16 @@ impl Engine {
                         .iter()
                         .any(|r| (r.game_ports || r.accelerator_bypass) && !r.disabled))
             {
-                let devices = if self.process_off {
-                    &[][..]
-                } else {
-                    self.accelerators.as_slice()
-                };
+                let empty = Default::default();
                 self.routes.sync(
                     api,
                     link,
-                    &self.db.lines,
+                    verge::Live {
+                        lines: &self.db.lines,
+                        forward: &self.forward,
+                    },
                     &self.db.policy,
-                    devices,
-                    self.mixed_port,
+                    if self.process_off { &empty } else { &derived },
                 );
             }
         }
@@ -442,8 +483,7 @@ impl Engine {
                 // are rebuilt. Never reuse a stale port from the last session.
                 self.routes.reset();
                 self.conns.clear();
-                self.last = None;
-                self.speed = [0, 0];
+                self.record_traffic([0, 0]);
                 self.fault = format!("连接异常 · {e}");
             }
         }
@@ -487,6 +527,10 @@ impl Engine {
     pub(crate) fn direct_input(&self) -> crate::direct::Input {
         crate::direct::Input {
             enabled: self.db.policy.keep_direct && self.db.link.is_some() && !self.exiting,
+            bypass: self.db.policy.bypass_clash
+                && self.db.link.is_some()
+                && !self.exiting
+                && (!self.online || self.tun == Some(false)),
             online: self.online,
             applied: self.applied,
             port: self.mixed_port,
@@ -516,6 +560,9 @@ impl Engine {
             "policy":self.db.policy, "rev":self.db.rev, "linked":self.db.link.is_some(),
             "pendingSync":self.db.pending_sync,
             "directStatus":self.direct_status,
+            "bypassPort":self.bypass_port,"bypassStatus":self.bypass_status,"tun":self.tun,
+            "bypassCount":self.conns.iter().filter(|c|c["bypass"]==true).count(),
+            "legacyDirectCount":self.conns.iter().filter(|c| c["bypass"]!=true && c["chain"].as_array().is_some_and(|chain|chain.first().is_some_and(|hop|hop=="DIRECT")) && self.db.policy.rules.iter().find(|r|matches(r,c)).is_some_and(|r|r.action==Action::Direct)).count(),
             "platform": std::env::consts::OS,
             "online":self.online, "applied":self.applied, "mode":self.mode, "version":self.version,
             "transport":self.api.as_ref().filter(|_| self.online).map(Controller::transport).unwrap_or_default(),
@@ -531,7 +578,10 @@ impl Engine {
         })
     }
     fn reconnect(&mut self, id: &str) -> Result<Value> {
-        ensure!(self.applied, "请先将规则应用到 Clash");
+        ensure!(
+            self.applied || self.bypass_port != 0,
+            "请先将规则应用到 Clash"
+        );
         let rule = self
             .db
             .policy
@@ -539,8 +589,18 @@ impl Engine {
             .iter()
             .find(|r| r.id == id && !r.disabled)
             .context("未找到该规则")?;
-        let api = self.api.as_ref().context("未连接")?;
-        let live = discovery::connections(&api.get("/connections")?);
+        let api = self.api.as_ref().filter(|_| self.applied);
+        let live = if let Some(api) = api {
+            discovery::connections(&api.get("/connections")?)
+        } else {
+            vec![]
+        };
+        #[cfg(windows)]
+        let live = {
+            let mut rows = live;
+            self.gateway.merge(&mut rows);
+            rows
+        };
         let mut closed = 0;
         for c in live {
             if self.db.policy.rules.iter().find(|r| matches(r, &c)) != Some(rule) {
@@ -549,10 +609,17 @@ impl Engine {
             let Some(conn) = c["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
                 continue;
             };
-            if api
-                .call("DELETE", &format!("/connections/{conn}"), None)
-                .is_ok()
-            {
+            #[cfg(windows)]
+            if c["bypass"] == true {
+                if self.gateway.close(conn) {
+                    closed += 1;
+                }
+                continue;
+            }
+            if api.is_some_and(|api| {
+                api.call("DELETE", &format!("/connections/{conn}"), None)
+                    .is_ok()
+            }) {
                 closed += 1
             }
         }
@@ -569,6 +636,7 @@ impl Engine {
                     "rev": self.db.rev, "online":self.online, "applied":self.applied,
                     "linked":self.db.link.is_some(), "processOff":self.process_off,
                     "mixedPort":self.mixed_port, "tun":self.tun,
+                    "bypassPort":self.bypass_port,
                 }))
             }
             "state" => {
@@ -603,6 +671,7 @@ impl Engine {
                 next.rev += 1;
                 verge::detach_offline(&self.db.link, || storage::save("state.json", &next))?;
                 self.db = next;
+                self.forward = verge::Forward::default();
                 self.routes.reset();
                 self.applied = false;
                 self.failed.clear();
@@ -672,8 +741,18 @@ impl Engine {
                 return Ok(json!(true));
             }
             "shutdown" => {
-                if let (Some(api), Some(link)) = (&self.api, &self.db.link) {
-                    self.routes.stop(api, link, &self.db.lines)?;
+                if let (Some(api), Some(link)) = (
+                    self.api.as_ref().filter(|_| self.online && self.applied),
+                    &self.db.link,
+                ) {
+                    self.routes.stop(
+                        api,
+                        link,
+                        verge::Live {
+                            lines: &self.db.lines,
+                            forward: &self.forward,
+                        },
+                    )?;
                 }
                 self.exiting = true;
                 self.close_ui();

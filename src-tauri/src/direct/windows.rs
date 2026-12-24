@@ -59,6 +59,17 @@ fn owned(owners: &[Pid]) -> bool {
     })
 }
 
+pub(crate) fn core_owner(port: u16) -> Option<u32> {
+    let owners = listeners(port);
+    let pid = *owners.first()?;
+    (owners.iter().all(|p| *p == pid) && owned(&owners)).then(|| pid.as_u32())
+}
+
+pub(super) fn foreign_listener(port: u16) -> bool {
+    let owners = listeners(port);
+    !owners.is_empty() && !owned(&owners)
+}
+
 // Probe only the known loopback port. A timeout, another listener or a
 // failed SOCKS5 negotiation is NOT evidence that the proxy has stopped.
 pub(super) fn probe(port: u16, online: bool) -> Probe {
@@ -168,6 +179,42 @@ fn paused(user: &RegKey) -> Result<bool> {
     }
 }
 
+fn set_server(port: u16) -> Result<()> {
+    let mut value: Vec<u16> = format!("127.0.0.1:{port}")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut option = INTERNET_PER_CONN_OPTIONW {
+        dwOption: INTERNET_PER_CONN_PROXY_SERVER,
+        Value: INTERNET_PER_CONN_OPTIONW_0 {
+            pszValue: value.as_mut_ptr(),
+        },
+    };
+    let size = size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32;
+    let list = INTERNET_PER_CONN_OPTION_LISTW {
+        dwSize: size,
+        dwOptionCount: 1,
+        pOptions: &mut option,
+        ..Default::default()
+    };
+    // SAFETY: only the LAN server option is present. The terminated UTF-16
+    // buffer, option and list are live until WinINet returns.
+    unsafe {
+        ensure!(
+            InternetSetOptionW(
+                null(),
+                INTERNET_OPTION_PER_CONNECTION_OPTION,
+                (&list as *const INTERNET_PER_CONN_OPTION_LISTW).cast(),
+                size
+            ) != 0,
+            "无法切换 Windows 代理地址"
+        );
+        InternetSetOptionW(null(), INTERNET_OPTION_SETTINGS_CHANGED, null(), 0);
+        InternetSetOptionW(null(), INTERNET_OPTION_REFRESH, null(), 0);
+    }
+    Ok(())
+}
+
 pub(super) fn proxy_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
@@ -195,6 +242,11 @@ impl super::Desktop for User {
     fn settings(&self, port: u16) -> Result<Settings> {
         let user = RegKey::predef(HKEY_CURRENT_USER);
         let mut s = Settings::default();
+        if !paused(&user)? {
+            if let Ok(env) = user.open_subkey("Environment") {
+                (s.active.vars, s.suspended.vars) = env_masks(&env, port)?;
+            }
+        }
         let net = user.open_subkey(NET)?;
         let flags = lan_flags(None)?;
         // Leave PACs, per-protocol settings, machine policies and third-party
@@ -229,12 +281,38 @@ impl super::Desktop for User {
                 s.suspended.lan = flags | PROXY_TYPE_PROXY;
             }
         }
-        if !paused(&user)? {
-            if let Ok(env) = user.open_subkey("Environment") {
-                (s.active.vars, s.suspended.vars) = env_masks(&env, port)?;
-            }
-        }
         Ok(s)
+    }
+
+    fn redirect(&self, from: u16, to: u16, fields: Fields) -> Result<()> {
+        ensure!(from != to && from > 0 && to > 0, "本机端口无效");
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        if fields.lan != 0 {
+            let now = self.settings(from)?;
+            ensure!(
+                !now.managed_elsewhere && (now.active.lan != 0 || now.suspended.lan != 0),
+                "系统代理已被修改"
+            );
+            set_server(to)?;
+        }
+        if fields.vars != 0 {
+            let env = user.open_subkey_with_flags("Environment", KEY_READ | KEY_SET_VALUE)?;
+            let url = proxy_url(to);
+            let change = (|| -> Result<()> {
+                for (i, key) in KEYS.iter().enumerate() {
+                    if fields.vars & (1 << i) != 0
+                        && env_masks(&env, from)?.0 & (1 << i) != 0
+                        && !paused(&user)?
+                    {
+                        env.set_value(key, &url)?;
+                    }
+                }
+                Ok(())
+            })();
+            notify_environment();
+            change?;
+        }
+        Ok(())
     }
 
     fn wants_proxy(&self) -> bool {
@@ -279,20 +357,24 @@ impl super::Desktop for User {
             }
             Ok(())
         })();
-        // SAFETY: the NUL-terminated static string outlives all recipients. This
-        // runs on the monitor thread, never under the engine/Guard lock.
-        unsafe {
-            SendMessageTimeoutW(
-                HWND_BROADCAST,
-                WM_SETTINGCHANGE,
-                0,
-                windows_sys::w!("Environment") as isize,
-                SMTO_ABORTIFHUNG,
-                150,
-                null_mut(),
-            );
-        }
+        notify_environment();
         change
+    }
+}
+
+fn notify_environment() {
+    // SAFETY: the NUL-terminated static string outlives all recipients. This
+    // runs on the monitor thread, never under the engine/Guard lock.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            windows_sys::w!("Environment") as isize,
+            SMTO_ABORTIFHUNG,
+            150,
+            null_mut(),
+        );
     }
 }
 
@@ -306,9 +388,11 @@ mod tests {
     fn closed_is_distinct_from_an_unrelated_listener() {
         let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = other.local_addr().unwrap().port();
+        assert!(foreign_listener(port));
         assert_eq!(probe(port, true), Probe::Unknown);
         assert_eq!(probe(port, false), Probe::Unknown);
         drop(other);
+        assert!(!foreign_listener(port));
         assert_eq!(probe(port, false), Probe::Refused);
     }
 

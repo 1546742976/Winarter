@@ -17,7 +17,9 @@ mod windows;
 pub(crate) use launch::client;
 #[cfg(windows)]
 pub(crate) use library::{installed_client, manage, request_rescan};
-pub(crate) use routes::Routes;
+#[cfg(windows)]
+pub(crate) use routes::Inherited;
+pub(crate) use routes::{inherited, Routes};
 
 use crate::rules::{basename, Rule};
 use serde::Serialize;

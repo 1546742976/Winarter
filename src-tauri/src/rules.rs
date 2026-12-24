@@ -58,6 +58,8 @@ pub struct Policy {
     pub protect: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keep_direct: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bypass_clash: bool,
     pub history: bool,
     pub history_paused: bool,
 }
@@ -71,6 +73,7 @@ impl Default for Policy {
             last_resort: Action::Block,
             protect: true,
             keep_direct: false,
+            bypass_clash: false,
             history: false,
             history_paused: false,
         }

@@ -44,6 +44,9 @@ Windows 上的 Clash Verge Rev 2.6.0 在服务模式下会用启动参数覆盖�
 - Windows 后台的 `direct` 模块独立于游戏扫描。仅在用户启用后记录本机 Clash 的端口、LAN 开关和五项变量的匹配情况。端口归属和 SOCKS5 握手都通过后才登记。控制端失联且端口持续拒绝连接才处理，超时、其他进程占用、手动暂停和 PAC 均保留现状。
 - 通过 [WinINet 连接选项](https://learn.microsoft.com/en-us/windows/win32/api/wininet/ns-wininet-internet_per_conn_optionw) 只切换默认连接的手动代理标志。对 [Windows 环境变量](https://learn.microsoft.com/en-us/windows/win32/procthread/environment-variables) 只处理当前用户的普通字符串，修改后通知外壳。记录写入 `direct-lease.json`，不保留变量原文。网络探测和系统通知都在引擎锁外运行。
 - Windows 隔离调试后台在 `WINARTER_TEST_ROOT` 下从不使用真实系统设置。集成测试提供临时文件模拟代理开关和变量，启停真实 Mihomo 并通过本机 HTTP 服务验证直连。日常机器可用 `cargo test --manifest-path src-tauri/Cargo.toml --lib direct::windows::tests::local_inspection -- --ignored --nocapture` 只读验证 Clash 识别和匹配数量。
+- Windows 独立直连入口由 `gateway` 管理。WinINet 只切换默认 LAN 的[代理服务器字段](https://learn.microsoft.com/en-us/windows/win32/api/wininet/ns-wininet-internet_per_conn_optiona)，`bypass-lease.json` 只记录原端口、入口端口和已接管字段。每次重新接管和卸载时逐项比对，保留用户改动。
+- `gateway/owner.rs` 根据 TCP 双端地址、会话和用户核对客户端。独立直连使用操作系统 DNS 和 TCP。代理分支使用只存在于运行配置的 [Mihomo SOCKS 入站](https://wiki.metacubex.one/en/config/inbound/listeners/socks/) 和 [IN-USER 规则](https://wiki.metacubex.one/en/config/rules/)，连接后先比对进程，再发送本次运行生成的凭据。入口及凭据不会写入订阅、导出或历史。
+- `tests/bypass.mjs` 由 Windows Mihomo 集成用例调用。用真实 TCP 回显验证应用和网站连接在关停、重新启动内核后仍使用原套接字，同时校验网站优先级、代理组、原进程条件、旧连接标记及正常退出后的端口清理。
 
 ## 游戏检测和验收
 
