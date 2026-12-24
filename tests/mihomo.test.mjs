@@ -329,6 +329,9 @@ test(
       });
       assert.ok(response.ok, await response.text());
       await check("github.com", "DIRECT");
+      await check("scoped.test", "PROXY");
+      await check("path.test", "PROXY");
+      await check("other.test", "DIRECT");
       let bad = await call("/configs?force=true", {
         payload: JSON.stringify({ ...base, rules: ["MATCH,MISSING"] }),
       });
@@ -602,7 +605,6 @@ test(
           await assert.rejects(
             rpc("save", {
               policy: { ...policy, appsFirst: true },
-              ignore: true,
               rev: state.rev,
             }),
             /已恢复旧配置/,
@@ -630,19 +632,44 @@ test(
         );
         assert.ok(readFileSync(script, "utf8").endsWith("// external edit"));
         writeFileSync(script, injected);
+        // Manual order can deliberately put the process above its exceptions.
+        // Keep the conflict warning and the user's option to override it.
+        const manual = { ...policy, manual: true };
         await assert.rejects(
           rpc("save", {
             rev: state.rev,
-            policy: { ...policy, appsFirst: true },
+            policy: manual,
           }),
           /规则冲突/,
         );
         state = await rpc("save", {
           rev: state.rev,
           ignore: true,
-          policy: { ...policy, appsFirst: true },
+          policy: manual,
         });
+        await check("scoped.test", "DIRECT");
+        const automatic = { ...state.policy, manual: false, appsFirst: true };
+        const preview = await rpc("preview", {
+          rev: state.rev,
+          policy: automatic,
+        });
+        assert.deepEqual(preview.conflicts, []);
+        state = await rpc("save", {
+          rev: state.rev,
+          policy: automatic,
+        });
+        assert.ok(state.applied, state.fault);
+        assert.deepEqual(state.policy, preview.policy);
+        assert.deepEqual(state.conflicts, []);
+        const prediction = await rpc("test", {
+          app: process.execPath,
+          domain: "scoped.test",
+        });
+        assert.equal(prediction.rules[0].id, "5");
         await check("github.com", "DIRECT");
+        await check("scoped.test", "PROXY");
+        await check("path.test", "PROXY");
+        await check("other.test", "DIRECT");
         const uninstallRestore = () =>
           execFileSync(desktop, ["--restore-for-uninstall"], {
             env: { ...process.env, WINARTER_TEST_ROOT: home },
@@ -669,6 +696,46 @@ test(
         state = await rpc("link", { rev: state.rev });
         assert.equal(state.applied, true, state.fault);
         await check("docs.github.com", "DIRECT");
+        await check("scoped.test", "PROXY");
+        // The desktop often stores a full path. The extension can only
+        // create an exception by executable name.
+        const { exe } = await ext("get");
+        const browser = join(home, exe);
+        state = await rpc("save", {
+          rev: state.rev,
+          policy: {
+            ...state.policy,
+            rules: [
+              ...state.policy.rules,
+              rule("browser", browser, "", "direct"),
+            ],
+          },
+        });
+        assert.equal((await ext("get")).rule.id, "browser");
+        const scoped = await ext("set", {
+          rev: state.rev,
+          rule: rule("new", exe, "github.com", "proxy"),
+        });
+        assert.equal(scoped.rule.app, exe);
+        assert.equal(scoped.rule.action, "proxy");
+        const child = await rpc("test", {
+          app: browser,
+          domain: "api.github.com",
+        });
+        assert.equal(child.rules[0].id, scoped.rule.id);
+        assert.equal(
+          (await ext("get", { domain: "other.test" })).rule.id,
+          "browser",
+        );
+        const cleared = await ext("remove", {
+          rev: scoped.rev,
+          rule: scoped.rule,
+        });
+        assert.equal(cleared.rule.id, "browser");
+        state = await rpc("state");
+        t.diagnostic(
+          "App-first browser exception takes effect and can be removed",
+        );
         const failurePolicy = {
           defaultProxy: "Fallback",
           rules: [

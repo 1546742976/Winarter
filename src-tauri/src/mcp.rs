@@ -186,10 +186,15 @@ fn run_tool(name: &str, args: &Value) -> Checked<Value> {
     }
     // Read only the saved policy. This never marks the desktop as open, even
     // when used with a 0.1.2 worker. Never pass raw client input to the broker.
-    let saved: Saved = storage::load("state.json").map_err(|_| "无法读取本地规则")?;
+    let mut saved: Saved = storage::load("state.json").map_err(|_| "无法读取本地规则")?;
     match name {
         "winarter_rule_summary" => Ok(summary(&saved)),
-        "winarter_match" => predict(&saved, args),
+        "winarter_match" => {
+            // An older worker may have persisted app defaults before site
+            // exceptions. Match the desktop's order without writing the file.
+            saved.policy.apply_order();
+            predict(&saved, args)
+        }
         "winarter_classify" => classify(&saved, args),
         _ => Err("无法识别此工具"),
     }

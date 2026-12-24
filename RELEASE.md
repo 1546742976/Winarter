@@ -1,24 +1,21 @@
-## Winarter 0.1.6 · 版本更新
+## Winarter 0.1.7 · 版本更新
 
-自动识别 WeGame、Riot 及其他非 Steam 游戏，支持手动添加游戏和按加速器开启 Clash 共存。
+修复自动排序时应用的通用规则覆盖指定网站例外的问题。
 
-### 游戏与代理
-
-- Windows 游戏库增加 WeGame、Riot、Xbox、GOG、EA、Ubisoft、米哈游等来源。支持按来源筛选、重新扫描、手动添加和移出游戏。
-- 同名游戏按完整路径区分。可为国服和国际服分别选择直连、加速，或在游戏行末编辑代理规则。
-- 修复 PUBG 等游戏一次启动多个同名进程时，节点端口因重复识别而缺失的问题。独立启动的多个实例仍分开判断。
-- 在指定加速器旁开启「Clash 共存」，让加速器和确认属于它的转接进程直连。保留网站优先级及其他应用的分流规则。默认不改动已有设置。
-- 升级时一起更新已安装的 WinarterGuard 和 MCP 连接器。新安装仍可在设置中按需安装 MCP。
+- 即使选择「应用优先」，也能让浏览器平常直连、访问指定网站时使用代理，或反过来设置。
+- 桌面端和浏览器扩展添加的例外遵循同一顺序。按进程名或完整路径设置均生效，精确域名和子域名的区分保留。
+- 自定义顺序保持原样。如果之前为解决覆盖问题改用了手动排序，现在可以在「规则管理」切回自动排序。未限定应用的网站规则仍遵循所选优先级。
+- Windows 升级会同步更新已安装的 WinarterGuard 和 MCP 连接器。未安装的可选组件不会自动启用。
 
 ### 下载
 
 | 系统 | 安装包 |
 | --- | --- |
-| Windows x64 | `Winarter-0.1.6-windows-x64.exe` |
-| Debian / Ubuntu x64 | `Winarter-0.1.6-linux-x64.deb` |
-| Fedora 等 x64 | `Winarter-0.1.6-linux-x64.rpm` |
-| Linux x64 便携 | `Winarter-0.1.6-linux-x64.AppImage` |
-| macOS Intel 和 Apple 芯片通用 | `Winarter-0.1.6-macos-universal.dmg` |
+| Windows x64 | `Winarter-0.1.7-windows-x64.exe` |
+| Debian / Ubuntu x64 | `Winarter-0.1.7-linux-x64.deb` |
+| Fedora 等 x64 | `Winarter-0.1.7-linux-x64.rpm` |
+| Linux x64 便携 | `Winarter-0.1.7-linux-x64.AppImage` |
+| macOS Intel 和 Apple 芯片通用 | `Winarter-0.1.7-macos-universal.dmg` |
 
 请用 `SHA256SUMS.txt` 核对下载内容。Windows 为主平台，Linux 和 macOS 为预览版。Windows 未使用商业证书签名，Mac 使用本地签名且未经过 Apple 公证。
 
@@ -32,4 +29,4 @@
 
 **保护范围有限。** Windows 需要另行授权安装保护服务，系统保护针对按完整路径设置的应用。域名拦截依赖已授权的扩展，无法覆盖已有连接与故障检测前的请求。Chromium 和 Firefox 提供本机加载版，Safari 扩展为测试预览，启用受签名和系统限制。
 
-[首次接入、浏览器配置与卸载恢复](https://github.com/1546742976/Winarter/blob/v0.1.6/docs/guide.md) · [查看界面和项目说明](https://github.com/1546742976/Winarter/tree/v0.1.6)
+[首次接入、浏览器配置与卸载恢复](https://github.com/1546742976/Winarter/blob/v0.1.7/docs/guide.md) · [查看界面和项目说明](https://github.com/1546742976/Winarter/tree/v0.1.7)

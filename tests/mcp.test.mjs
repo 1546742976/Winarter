@@ -154,6 +154,7 @@ test(
       rev: 24,
       link: { script: "never-print-this" },
       policy: {
+        manual: true,
         rules: [
           rule("scoped", "Special.exe", "docs.example.org", "direct"),
           rule("child", "", "docs.example.org", "named", {
@@ -238,6 +239,46 @@ test(
     );
     assert.equal(readFileSync(file, "utf8"), JSON.stringify(saved));
     assert.ok(!existsSync(join(dir, "data", "service.json")));
+  },
+);
+test(
+  "offline MCP respects auto priority in saved legacy policies and keeps manual order",
+  { skip: !existsSync(binary) },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "winarter-order-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, "data", "state.json");
+    mkdirSync(join(dir, "data"));
+    const app = "C:\\Apps\\Browser.exe";
+    const rules = [
+      { id: "app", app, domain: "", action: "direct" },
+      {
+        id: "site",
+        app: "browser.exe",
+        domain: "example.org",
+        action: "proxy",
+      },
+    ];
+    for (const manual of [false, true]) {
+      const data = JSON.stringify({
+        rev: 17,
+        policy: { rules, manual, appsFirst: true },
+      });
+      writeFileSync(file, data);
+      const results = exchange(dir, [
+        initialize,
+        ready,
+        call(2, "winarter_match", { app, domain: "docs.example.org" }),
+        call(3, "winarter_match", { app, domain: "unrelated.test" }),
+      ]);
+      assert.equal(
+        results[1].result.structuredContent.direction,
+        manual ? "direct" : "proxy",
+      );
+      assert.equal(results[2].result.structuredContent.direction, "direct");
+      assert.equal(readFileSync(file, "utf8"), data);
+      assert.ok(!existsSync(join(dir, "data", "service.json")));
+    }
   },
 );
 test(

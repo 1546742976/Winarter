@@ -827,5 +827,16 @@ mod tests {
         p.normalize().unwrap();
         assert!(browser_rules(&p, "chromium").is_empty());
         assert_eq!(browser_rules(&p, "firefox").len(), 2);
+        let mut scoped = p.rules.iter().find(|r| r.id == "site").unwrap().clone();
+        scoped.id = "scoped".into();
+        scoped.app = "chromium".into();
+        scoped.domain = "private.example.org".into();
+        p.rules.push(scoped);
+        p.normalize().unwrap();
+        assert_eq!(
+            browser_rules(&p, "chromium"),
+            [json!({"domain":"private.example.org","exact":false,"block":true})]
+        );
+        assert_eq!(browser_rules(&p, "firefox").len(), 2);
     }
 }

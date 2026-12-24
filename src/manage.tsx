@@ -800,7 +800,11 @@ export function RuleList() {
           <option value="app">自动排序 · 应用优先</option>
           <option value="manual">自定义顺序</option>
         </select>
-        <small>从上到下匹配，拖拽切换至手动排序</small>
+        <small>
+          {p.manual
+            ? "从上到下匹配，拖拽调整顺序"
+            : "限定应用的网站规则优先于该应用的通用规则，拖拽可自定义顺序"}
+        </small>
         {!!state.conflicts.length && (
           <button className="push" onClick={() => save(p, true)}>
             一键修复 {state.conflicts.length} 处冲突

@@ -214,10 +214,23 @@ impl Policy {
             }
             ensure!(valid_app(&r.accelerator), "加速器路径无效");
         }
+        self.apply_order();
+        Ok(())
+    }
+    pub(crate) fn apply_order(&mut self) {
         if !self.manual {
             self.rules.sort_by_key(|r| {
+                // An app-specific website is an exception to the app default.
+                // Apps-first moves only unscoped sites behind that default.
+                let priority = if r.domain.is_empty() {
+                    1
+                } else if self.apps_first && r.app.is_empty() {
+                    2
+                } else {
+                    0
+                };
                 (
-                    (r.domain.is_empty() != self.apps_first),
+                    priority,
                     std::cmp::Reverse(r.domain.matches('.').count()),
                     !r.exact,
                     r.app.is_empty(),
@@ -225,7 +238,6 @@ impl Policy {
                 )
             });
         }
-        Ok(())
     }
     pub fn conflicts(&self) -> Value {
         let mut out = vec![];
@@ -387,11 +399,92 @@ mod tests {
         assert!(!p.rules[2].matches("", "notgithub.com"));
         p.apps_first = true;
         p.normalize().unwrap();
-        assert!(p.rules[0].matches(r"C:\Chrome.exe", ""));
+        assert_eq!(
+            p.rules.iter().map(|r| r.id.as_str()).collect::<String>(),
+            "dacb"
+        );
+        assert!(p.rules[1].matches(r"C:\Chrome.exe", ""));
         p.manual = true;
         p.rules.reverse();
         p.fix();
         assert_eq!(p.conflicts(), json!([]));
+    }
+    #[test]
+    fn app_first_keeps_the_browser_site_exception_above_the_browser_default() {
+        let edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+        let mut p = Policy {
+            apps_first: true,
+            default_proxy: "Auto".into(),
+            rules: vec![
+                Rule {
+                    action: Action::Direct,
+                    ..rule("browser", edge, "")
+                },
+                rule("global", "", "other.test"),
+                rule("exception", edge, "chatgpt.com"),
+            ],
+            ..Default::default()
+        };
+        p.normalize().unwrap();
+        let route = |app, host| {
+            p.rules
+                .iter()
+                .find(|r| r.matches(app, host))
+                .map(|r| r.id.as_str())
+        };
+        assert_eq!(route(edge, "chatgpt.com"), Some("exception"));
+        assert_eq!(route(edge, "ws.chatgpt.com"), Some("exception"));
+        assert_eq!(route(edge, "notchatgpt.com"), Some("browser"));
+        assert_eq!(route(edge, "other.test"), Some("browser"));
+        assert_eq!(route("firefox.exe", "chatgpt.com"), None);
+        assert_eq!(route("firefox.exe", "other.test"), Some("global"));
+        assert_eq!(p.conflicts(), json!([]));
+        let (lines, _) = p.compile(None).unwrap();
+        assert_eq!(
+            lines[0],
+            format!("AND,((PROCESS-PATH,{edge}),(DOMAIN-SUFFIX,chatgpt.com)),Auto")
+        );
+        assert_eq!(lines[1], format!("PROCESS-PATH,{edge},DIRECT"));
+    }
+    #[test]
+    fn both_auto_modes_respect_scoped_names_paths_and_domain_specificity() {
+        let path = r"C:\Apps\Browser.exe";
+        for apps_first in [false, true] {
+            let mut p = Policy {
+                apps_first,
+                rules: vec![
+                    rule("app", path, ""),
+                    rule("by-name", "browser.exe", "example.org"),
+                    rule("by-path", path, "example.org"),
+                    rule("child", "browser.exe", "docs.example.org"),
+                    Rule {
+                        exact: true,
+                        ..rule("exact", path, "docs.example.org")
+                    },
+                    Rule {
+                        disabled: true,
+                        ..rule("off", path, "disabled.example.org")
+                    },
+                ],
+                ..Default::default()
+            };
+            p.normalize().unwrap();
+            assert_eq!(p.conflicts(), json!([]));
+            for (app, host, expected) in [
+                (path, "docs.example.org", "exact"),
+                (path, "sub.docs.example.org", "child"),
+                (path, "example.org", "by-path"),
+                (path, "disabled.example.org", "by-path"),
+                (r"D:\Other\Browser.exe", "example.org", "by-name"),
+                (path, "unrelated.test", "app"),
+            ] {
+                let hit = p.rules.iter().find(|r| r.matches(app, host)).unwrap();
+                assert_eq!(hit.id, expected, "{app} {host}, apps_first={apps_first}");
+            }
+            let saved = p.clone();
+            p.normalize().unwrap();
+            assert_eq!(p, saved);
+        }
     }
     #[test]
     fn fallback() {

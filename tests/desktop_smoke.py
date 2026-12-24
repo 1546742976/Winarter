@@ -421,6 +421,32 @@ def test(home):
             expect(button('继续记录')).to_be_attached()
             button('继续记录').click()
             expect(button('暂停记录')).to_be_attached()
+            # Chrome already has a process-wide proxy. Add a direct exception
+            # via the real editor, then check both automatic orderings.
+            tab('规则管理')
+            ordering=page.get_by_label('排序方式')
+            ordering.select_option('app')
+            expect(ordering).to_have_value('app')
+            expect(page.get_by_text('限定应用的网站规则优先',exact=False)).to_be_visible()
+            button('添加规则').click()
+            dialog=page.get_by_role('dialog')
+            dialog.get_by_placeholder('github.com').fill('scoped.test')
+            dialog.get_by_placeholder('所有应用').fill('Chrome.exe')
+            dialog.locator('select').first.select_option('direct')
+            dialog.get_by_role('button',name='保存到本地').click()
+            expect(dialog).to_have_count(0)
+            expect(page.locator('.ruleItem').first).to_contain_text('scoped.test')
+            page.get_by_placeholder('chrome.exe 或程序完整路径').fill(r'C:\Apps\Chrome.exe')
+            for mode in ['app','site','app']:
+                if ordering.input_value()!=mode:
+                    ordering.select_option(mode)
+                    expect(ordering).to_have_value(mode)
+                for host,action in [('sub.scoped.test','直连'),('unrelated.test','默认代理')]:
+                    page.get_by_placeholder('github.com').fill(host)
+                    button('预测匹配结果').click()
+                    expect(page.locator('aside.detail h3')).to_have_text(action)
+                assert rpc({'op':'state'})['conflicts']==[]
+            print('App-specific website rule overrides the app in both automatic modes')
             for w,h in [(900,620),(1440,900)]:
                 page.set_viewport_size({'width':w,'height':h})
                 for i,name in enumerate(['网络概览','应用管理','网站管理','规则管理','网络监控','安全保护','设置','游戏加速']):
