@@ -32,6 +32,12 @@ npm run tauri -- dev
 
 写入前检查规则修订号和订阅脚本的完整内容。在修改与提交之间用 `pending.json` 标记未完成的操作。检查 [Mihomo 控制接口](https://wiki.metacubex.one/api/) 返回的规则入口后再提交。接口不能证明所有应用都会经过该内核，因此界面分开显示预测和实际连接。切换订阅、发现脚本被外部改动或本地资料损坏时，应优先保留原文件。
 
+## Edge 自动分流
+
+`Policy::routes()` 将保存的规则和 `rules/edge.rs` 的静态名单合并，供匹配测试、Clash 订阅脚本、独立直连、游戏端口、扩展保护和 MCP 一起使用。仅自动排序时延后 Edge 应用级直连。对未知域名，子规则用 `PROCESS-NAME` 与 `DOMAIN-REGEX` 组合后返回 `PASS`，让原订阅继续匹配。可对照 [Mihomo 路由规则](https://wiki.metacubex.one/config/rules/) 和 `tests/mihomo.test.mjs` 的回环请求。内置判断不占用户规则序号。
+
+`engine/edge_view.rs` 按进程路径与域名合并联网信息，独立统计已授权 Edge 扩展的临时域名集合。没有活动连接时，仅在能确定唯一安装路径时使用该路径。标签页快照随导航、关闭、撤权与心跳更新，过期后移除。桌面回归使用隔离数据，覆盖子域名、筛选、单独覆盖和撤销。网络出口只取自当前连接。
+
 ## 本机连接诊断
 
 在项目根目录运行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --example verge-status`，可以用 Winarter 的检测代码只读查询本机内核。输出包括内核版本、模式、连接方式、可选策略数量和是否具备独立订阅脚本。它不会接入订阅，也不输出管道名、节点名、访问记录或密钥。

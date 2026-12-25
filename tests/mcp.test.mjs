@@ -282,6 +282,70 @@ test(
   },
 );
 test(
+  "MCP predicts Edge routes without persisting automatic decisions",
+  { skip: !existsSync(binary) },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "winarter-edge-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "data"));
+    const file = join(dir, "data", "state.json");
+    const exe =
+      process.platform === "darwin"
+        ? "Microsoft Edge"
+        : process.platform === "linux"
+          ? "msedge"
+          : "msedge.exe";
+    const app = "/Browser/" + exe;
+    const data = JSON.stringify({
+      rev: 21,
+      policy: {
+        edgeAuto: true,
+        appsFirst: true,
+        defaultProxy: "Route",
+        rules: [
+          { id: "default", app, domain: "", action: "direct" },
+          {
+            id: "except",
+            app,
+            domain: "accounts.google.com",
+            action: "direct",
+          },
+        ],
+      },
+    });
+    writeFileSync(file, data);
+    const results = exchange(dir, [
+      initialize,
+      ready,
+      ...[
+        "accounts.google.com",
+        "mail.google.com",
+        "www.douyin.com",
+        "other.example",
+      ].map((domain, i) => call(i + 2, "winarter_match", { app, domain })),
+      call(6, "winarter_match", {
+        app: "other.exe",
+        domain: "mail.google.com",
+      }),
+      call(7, "winarter_rule_summary"),
+    ])
+      .slice(1)
+      .map((r) => r.result.structuredContent);
+    assert.deepEqual(
+      results.slice(0, 5).map((r) => r.direction),
+      ["direct", "proxy", "direct", "other", "unset"],
+    );
+    assert.equal(results[0].position, 1);
+    assert.equal(results[0].automatic, undefined);
+    assert.equal(results[1].automatic, true);
+    assert.equal(results[1].position, null);
+    assert.equal(results[3].action, "follow");
+    assert.equal(results[5].total, 2);
+    assert.equal(readFileSync(file, "utf8"), data);
+    assert.ok(!existsSync(join(dir, "data", "service.json")));
+  },
+);
+test(
   "unexpected input cannot desynchronize stdio or call tools before initialization",
   { skip: !existsSync(binary) },
   (t) => {

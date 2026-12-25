@@ -47,7 +47,9 @@ struct Saved {
 }
 
 fn scope(rule: &Rule) -> &'static str {
-    if rule.domain.is_empty() {
+    if rule.automatic {
+        "website+app"
+    } else if rule.domain.is_empty() {
         "app"
     } else if rule.app.is_empty() {
         "website"
@@ -122,17 +124,21 @@ fn predict(saved: &Saved, args: &Value) -> Checked<Value> {
     if host.is_empty() && app.is_empty() {
         return Err("请提供域名或应用");
     }
-    let hit = saved
-        .policy
-        .rules
-        .iter()
-        .enumerate()
-        .find(|(_, r)| r.matches(app, &host));
-    let rule = hit.map(|(_, r)| r);
-    Ok(
-        json!({"revision":saved.rev,"direction":direction(rule),"action":rule.map(|r| &r.action),
-        "scope":rule.map(scope),"position":hit.map(|(i,_)|i+1),"prediction":true}),
-    )
+    let rule = saved.policy.routes().find(|r| r.matches(app, &host));
+    let position = rule.and_then(|hit| {
+        saved
+            .policy
+            .rules
+            .iter()
+            .position(|r| r.id == hit.id)
+            .map(|i| i + 1)
+    });
+    let mut result = json!({"revision":saved.rev,"direction":direction(rule),"action":rule.map(|r| &r.action),
+        "scope":rule.map(scope),"position":position,"prediction":true});
+    if rule.is_some_and(|r| r.automatic) {
+        result["automatic"] = json!(true);
+    }
+    Ok(result)
 }
 fn classify(saved: &Saved, args: &Value) -> Checked<Value> {
     let kind = value(args, "kind")?;

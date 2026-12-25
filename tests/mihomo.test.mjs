@@ -342,6 +342,65 @@ test(
       });
       assert.ok(!bad.ok);
       await check("github.com", "DIRECT");
+      if (windows) {
+        // Use the test runner as the client of these exported Edge rules.
+        // No browser profile or internet connection is needed.
+        const edge = merge({
+          appsFirst: true,
+          edgeAuto: true,
+          defaultProxy: "Route",
+          rules: [
+            rule("edge", "msedge.exe", "", "direct"),
+            rule("global", "", "other.test", "proxy"),
+            rule("local-login", "msedge.exe", "accounts.google.com", "direct"),
+          ],
+        });
+        const rows = edge["sub-rules"]["winarter-v1"];
+        assert.ok(
+          rows.some(
+            (r) =>
+              r.includes("PROCESS-NAME,msedge.exe") &&
+              r.includes("DOMAIN-REGEX"),
+          ),
+        );
+        edge["sub-rules"]["winarter-v1"] = rows.map((r) =>
+          r.replace(
+            "PROCESS-NAME,msedge.exe",
+            "PROCESS-NAME," + basename(process.execPath),
+          ),
+        );
+        // Two different subscription outcomes on unknown sites distinguish
+        // a real PASS from an accidental unconditional direct/proxy fallback.
+        edge.rules.splice(
+          1,
+          0,
+          "DOMAIN,other.test,DIRECT",
+          "DOMAIN,unknown.direct.test,DIRECT",
+          "DOMAIN,mail.google.com,DIRECT",
+        );
+        const cases = [
+          ["accounts.google.com", "DIRECT"],
+          ["mail.google.com", "PROXY"],
+          ["www.douyin.com", "DIRECT"],
+          ["portal.example.edu.cn", "DIRECT"],
+          ["other.test", "PROXY"],
+          ["unknown.direct.test", "DIRECT"],
+          ["unknown.proxy.test", "PROXY"],
+          ["www.youtube.com", "PROXY"],
+        ];
+        edge.hosts = {
+          ...base.hosts,
+          ...Object.fromEntries(cases.map(([domain]) => [domain, host])),
+        };
+        const loaded = await call("/configs?force=true", {
+          payload: JSON.stringify(edge),
+        });
+        assert.ok(loaded.ok, await loaded.text());
+        for (const [domain, target] of cases) await check(domain, target);
+        t.diagnostic(
+          "Edge automatic site decisions, user exceptions and original subscription routes passed",
+        );
+      }
       await stop();
       await start(cfg);
       await check("github.com", "PROXY");

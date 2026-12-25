@@ -254,7 +254,7 @@ pub fn script(original: &str, policy: &Policy) -> Result<String> {
         Action::Direct => "DIRECT",
         _ => "REJECT",
     };
-    for r in policy.rules.iter().filter(|r| !r.disabled) {
+    for r in policy.routes() {
         let (targets, end) = match r.action {
             Action::Proxy => (vec![&policy.default_proxy, &r.backup], last),
             Action::Named => (vec![&r.target, &r.backup, &policy.default_proxy], last),

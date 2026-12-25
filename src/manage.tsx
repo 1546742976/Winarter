@@ -12,6 +12,7 @@ import { rpc } from "./api";
 import { FlowSummary, useTrafficFilter } from "./traffic";
 import { AppProxy } from "./proxy";
 import { GameHint } from "./games";
+import { EdgePanel } from "./edgePanel";
 import {
   base,
   fresh,
@@ -96,17 +97,21 @@ export function Manage({ sites }: { sites: boolean }) {
   );
   const byDate = !sites && (sort === "newest" || sort === "oldest");
   const estimates = byDate && estimate === "on";
+  const edgeTab = sites && tab === 4;
   const tabs = sites
-    ? ["已设规则", "打开的标签页", "最近联网域名", "联网中"]
+    ? ["已设规则", "打开的标签页", "最近联网域名", "联网中", "Edge 自动分流"]
     : ["全部应用", "运行中", "联网中", "已设规则", "已安装"];
   const rules = state.policy.rules;
   const q = query.trim().toLowerCase();
   const candidatesByTab = useMemo(
     () =>
-      sites
-        ? websiteRows(state, tab, q)
-        : applicationRows(state, apps, tab, q, estimates),
+      edgeTab
+        ? []
+        : sites
+          ? websiteRows(state, tab, q)
+          : applicationRows(state, apps, tab, q, estimates),
     [
+      edgeTab,
       sites,
       tab,
       q,
@@ -203,13 +208,17 @@ export function Manage({ sites }: { sites: boolean }) {
       </div>
     );
   }
-  return (
+  const header = (
     <>
       <div className="heading">
         <h1>{sites ? "网站管理" : "应用管理"}</h1>
         <small>
-          {rows.length} 项
-          {grouped.length < rows.length && " · " + grouped.length + " 组"}
+          {edgeTab
+            ? (state.edge?.sites.length ?? 0) + " 个域名"
+            : rows.length + " 项"}
+          {!edgeTab &&
+            grouped.length < rows.length &&
+            " · " + grouped.length + " 组"}
         </small>
         <div className="push flex">
           <button
@@ -233,7 +242,14 @@ export function Manage({ sites }: { sites: boolean }) {
           )}
           <button
             className="primary"
-            onClick={() => edit(fresh(sites ? " " : "", sites ? "" : " "))}
+            onClick={() =>
+              edit(
+                fresh(
+                  sites ? " " : "",
+                  edgeTab ? state.edge?.exe || "msedge.exe" : sites ? "" : " ",
+                ),
+              )
+            }
           >
             <Plus size={17} />
             {sites ? "添加网站" : "添加应用"}
@@ -254,6 +270,18 @@ export function Manage({ sites }: { sites: boolean }) {
           </button>
         ))}
       </div>
+    </>
+  );
+  if (edgeTab)
+    return (
+      <>
+        {header}
+        <EdgePanel merge={merge === "on"} />
+      </>
+    );
+  return (
+    <>
+      {header}
       <div className="catalogBar">
         {traffic.controls}
         {!sites && (
@@ -935,8 +963,11 @@ export function RuleList() {
               <h3>{test.rules.length ? label(test.rules[0]) : "交给 Clash"}</h3>
               {test.rules.map((r, i) => (
                 <p className="path" key={r.id}>
-                  {i ? "优先级较低" : "命中"} · #
-                  {p.rules.findIndex((x) => x.id === r.id) + 1} {title(r)}
+                  {i ? "优先级较低" : "命中"} ·{" "}
+                  {r.automatic
+                    ? "Edge 自动分流"
+                    : "#" + (p.rules.findIndex((x) => x.id === r.id) + 1)}{" "}
+                  {title(r)}
                 </p>
               ))}
             </>

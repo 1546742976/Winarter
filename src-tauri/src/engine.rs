@@ -14,6 +14,13 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+mod edge_view;
+
+struct TabSnapshot {
+    received: Instant,
+    hosts: Vec<String>,
+    granted: bool,
+}
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Db {
@@ -57,7 +64,7 @@ pub struct Engine {
     last_refresh: Option<Instant>,
     refresh_needed: bool,
     desktop: Option<Instant>,
-    tabs: HashMap<String, (Instant, Vec<String>)>,
+    tabs: HashMap<String, TabSnapshot>,
     pub exiting: bool,
     fault: String,
     guard: String,
@@ -104,9 +111,8 @@ fn browser_rules(policy: &Policy, exe: &str) -> Vec<Value> {
     // Only website filters belong in the browser. A matching process-only
     // rule stops traversal exactly where it stops in the core.
     policy
-        .rules
-        .iter()
-        .filter(|r| !r.disabled && for_browser(r, exe))
+        .routes()
+        .filter(|r| for_browser(r, exe))
         .take_while(|r| !r.domain.is_empty())
         .map(|r| {
             json!({
@@ -451,7 +457,7 @@ impl Engine {
         {
             self.close_ui()
         }
-        self.tabs.retain(|_, (t, _)| t.elapsed().as_secs() < 15);
+        self.tabs.retain(|_, s| s.received.elapsed().as_secs() < 15);
         let full = self.refresh_needed
             || self
                 .last_refresh
@@ -546,7 +552,7 @@ impl Engine {
         let mut tabs: Vec<&str> = self
             .tabs
             .values()
-            .flat_map(|(_, v)| v.iter().map(String::as_str))
+            .flat_map(|s| s.hosts.iter().map(String::as_str))
             .collect();
         tabs.sort();
         tabs.dedup();
@@ -562,7 +568,7 @@ impl Engine {
             "directStatus":self.direct_status,
             "bypassPort":self.bypass_port,"bypassStatus":self.bypass_status,"tun":self.tun,
             "bypassCount":self.conns.iter().filter(|c|c["bypass"]==true).count(),
-            "legacyDirectCount":self.conns.iter().filter(|c| c["bypass"]!=true && c["chain"].as_array().is_some_and(|chain|chain.first().is_some_and(|hop|hop=="DIRECT")) && self.db.policy.rules.iter().find(|r|matches(r,c)).is_some_and(|r|r.action==Action::Direct)).count(),
+            "legacyDirectCount":self.conns.iter().filter(|c| c["bypass"]!=true && c["chain"].as_array().is_some_and(|chain|chain.first().is_some_and(|hop|hop=="DIRECT")) && self.db.policy.routes().find(|r|matches(r,c)).is_some_and(|r|r.action==Action::Direct)).count(),
             "platform": std::env::consts::OS,
             "online":self.online, "applied":self.applied, "mode":self.mode, "version":self.version,
             "transport":self.api.as_ref().filter(|_| self.online).map(Controller::transport).unwrap_or_default(),
@@ -574,7 +580,7 @@ impl Engine {
             "gameLibrary":self.game_sample.as_ref().filter(|(t,_)|t.elapsed()<Duration::from_secs(9)).map(|(_,s)|s.games.as_slice()).unwrap_or_default(),
             "connections":self.conns.iter().take(1000).collect::<Vec<_>>(),
             "connectionCount":self.conns.len(), "history":self.history, "historyFault":self.history_fault, "tabs":tabs,
-            "browsers":self.tabs.len(), "conflicts":self.conflicts
+            "browsers":self.tabs.len(), "edge":self.edge_view(), "conflicts":self.conflicts
         })
     }
     fn reconnect(&mut self, id: &str) -> Result<Value> {
@@ -603,7 +609,7 @@ impl Engine {
         };
         let mut closed = 0;
         for c in live {
-            if self.db.policy.rules.iter().find(|r| matches(r, &c)) != Some(rule) {
+            if self.db.policy.routes().find(|r| matches(r, &c)) != Some(rule) {
                 continue;
             }
             let Some(conn) = c["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
@@ -730,8 +736,7 @@ impl Engine {
                 let result: Vec<_> = self
                     .db
                     .policy
-                    .rules
-                    .iter()
+                    .routes()
                     .filter(|r| r.matches(app, &host))
                     .collect();
                 return Ok(json!({"rules":result,"host":host}));
@@ -776,7 +781,7 @@ impl Engine {
         #[cfg(target_os = "macos")]
         let exe = match name {
             "firefox" => "firefox",
-            "edge" => "Microsoft Edge",
+            "edge" => edge::EXE,
             "opera" => "Opera",
             "brave" => "Brave Browser",
             "vivaldi" => "Vivaldi",
@@ -786,7 +791,7 @@ impl Engine {
         #[cfg(not(target_os = "macos"))]
         let exe = match name {
             "firefox" => "firefox.exe",
-            "edge" => "msedge.exe",
+            "edge" => edge::EXE,
             "opera" => "opera.exe",
             "brave" => "brave.exe",
             "vivaldi" => "vivaldi.exe",
@@ -800,13 +805,24 @@ impl Engine {
         match kind {
             "sync" => {
                 if let Some(t) = req["tabs"].as_array() {
-                    let v = t
+                    let mut hosts: Vec<_> = t
                         .iter()
                         .take(1000)
                         .filter_map(|s| domain(s.as_str()?).ok())
                         .filter(|s| !s.is_empty())
                         .collect();
-                    self.tabs.insert(browser, (Instant::now(), v));
+                    let granted = req["tabsAccess"].as_bool().unwrap_or(!hosts.is_empty());
+                    if !granted {
+                        hosts.clear();
+                    }
+                    self.tabs.insert(
+                        browser,
+                        TabSnapshot {
+                            received: Instant::now(),
+                            hosts,
+                            granted,
+                        },
+                    );
                 }
                 let protect = self.outage() && p.protect;
                 let rules = if protect {
@@ -870,7 +886,7 @@ impl Engine {
         }
         ensure!(!site.is_empty(), "仅支持网站页面");
         let applies = |r: &&Rule| for_browser(r, exe) && r.matches(&r.app, &site);
-        let matching = self.db.policy.rules.iter().find(applies);
+        let matching = self.db.policy.routes().find(applies);
         let editable = self
             .db
             .policy
@@ -897,6 +913,132 @@ impl Engine {
 mod tests {
     use super::*;
 
+    #[test]
+    fn edge_auto_decision_respects_exceptions_and_keeps_manual_order() {
+        let mut e = Engine::default();
+        let edge = edge::EXE;
+        e.db.policy = serde_json::from_value(json!({
+            "edgeAuto":true,"appsFirst":true,"defaultProxy":"Overseas",
+            "rules":[
+                {"id":"web","domain":"example.org","app":"","action":"proxy"},
+                {"id":"edge","domain":"","app":edge,"action":"direct"},
+                {"id":"other","domain":"","app":"chrome.exe","action":"direct"},
+                {"id":"secure","domain":"google.com","exact":true,"app":edge,"action":"block"},
+                {"id":"override","domain":"accounts.google.com","app":edge,"action":"direct"}
+            ]
+        }))
+        .unwrap();
+        e.db.policy.normalize().unwrap();
+        for (app, host, action) in [
+            (
+                edge,
+                "https://ACCOUNTS.google.com/login?token=test",
+                "direct",
+            ),
+            (edge, "google.com", "block"),
+            (edge, "mail.google.com", "proxy"),
+            (edge, "notgoogle.com", "follow"),
+            (edge, "a.example.org", "proxy"),
+            ("chrome.exe", "a.example.org", "direct"),
+            (edge, "lan-device", "direct"),
+            (edge, "a.douyin.com", "direct"),
+            (edge, "portal.example.edu.cn", "direct"),
+            (edge, "youtube.com.evil.net", "follow"),
+            (edge, "", "direct"),
+        ] {
+            let hit = e
+                .handle(json!({"op":"test","domain":host,"app":app}))
+                .unwrap();
+            assert_eq!(hit["rules"][0]["action"], action, "{app} {host}");
+        }
+        let hit=e.handle(json!({"op":"extension","kind":"get","domain":"www.youtube.com","browser":"edge:1"})).unwrap();
+        assert_eq!(hit["rule"]["action"], "proxy");
+        assert!(hit["editable"].is_null());
+        let filters = browser_rules(&e.db.policy, edge);
+        assert!(filters
+            .iter()
+            .any(|r| r["domain"] == "youtube.com" && r["block"] == true));
+        let script = verge::script("", &e.db.policy).unwrap();
+        assert!(script.contains("DOMAIN-SUFFIX,youtube.com"));
+        e.db.policy.manual = true;
+        let hit = e
+            .handle(json!({"op":"test","domain":"youtube.com","app":edge}))
+            .unwrap();
+        assert_eq!(hit["rules"][0]["id"], "edge");
+    }
+    #[test]
+    fn edge_idle_tab_honors_the_only_known_installation() {
+        let mut e = Engine::default();
+        let app = format!("/A/{}", edge::EXE);
+        e.db.policy = serde_json::from_value(json!({"edgeAuto":true,"rules":[
+            {"id":"login","app":app,"domain":"accounts.google.com","action":"direct"}
+        ]}))
+        .unwrap();
+        e.handle(json!({"op":"extension","kind":"sync","browser":"edge:one",
+            "tabs":["accounts.google.com"],"tabsAccess":true}))
+            .unwrap();
+        let state = e.edge_view();
+        assert_eq!(state["sites"][0]["app"], app);
+        assert_eq!(state["sites"][0]["ruleId"], "login");
+        let mut other = e.db.policy.rules[0].clone();
+        other.app = format!("/B/{}", edge::EXE);
+        other.id = "other".into();
+        e.db.policy.rules.push(other);
+        let state = e.edge_view();
+        assert_eq!(state["sites"][0]["app"], edge::EXE);
+        assert_eq!(state["sites"][0]["source"], "automatic");
+    }
+    #[test]
+    fn edge_auto_scans_only_edge_tabs_and_real_edge_network_hosts() {
+        let mut e = Engine::default();
+        e.db.policy.edge_auto = true;
+        let path = format!("/browser/{}", edge::EXE);
+        e.conns = vec![
+            json!({"app":path,"host":"www.douyin.com","chain":["DIRECT"]}),
+            json!({"app":path,"host":"www.douyin.com","chain":["DIRECT"]}),
+            json!({"app":path,"host":"fonts.gstatic.com","chain":["Route"]}),
+            json!({"app":"msedgewebview2.exe","host":"unrelated.example"}),
+            json!({"app":"chrome.exe","host":"chrome.example"}),
+            json!({"app":path,"host":""}),
+        ];
+        for (browser, tabs) in [
+            (
+                "edge:one",
+                json!([
+                    "https://WWW.DOUYIN.COM/home?secret=hidden",
+                    "accounts.google.com",
+                    "edge://settings",
+                    "127.0.0.1"
+                ]),
+            ),
+            ("edge:two", json!(["accounts.google.com"])),
+            ("chrome:one", json!(["private.example"])),
+        ] {
+            e.handle(json!({"op":"extension","kind":"sync","browser":browser,"tabs":tabs,"tabsAccess":true})).unwrap();
+        }
+        let view = e.handle(json!({"op":"state"})).unwrap();
+        let edge = &view["edge"];
+        assert_eq!(edge["profiles"], 2);
+        assert_eq!(edge["granted"], 2);
+        let sites = edge["sites"].as_array().unwrap();
+        assert_eq!(sites.len(), 3);
+        let find = |host: &str| sites.iter().find(|r| r["domain"] == host).unwrap();
+        assert_eq!(find("www.douyin.com")["tab"], true);
+        assert_eq!(find("www.douyin.com")["action"], "direct");
+        assert_eq!(find("www.douyin.com")["app"], path);
+        assert_eq!(find("fonts.gstatic.com")["tab"], false);
+        assert_eq!(find("fonts.gstatic.com")["action"], "proxy");
+        assert_eq!(find("accounts.google.com")["tab"], true);
+        assert_eq!(find("accounts.google.com")["source"], "automatic");
+        assert!(!edge.to_string().contains("hidden"));
+        assert!(e.db.policy.rules.is_empty() && e.history.is_empty());
+        for browser in ["edge:one", "edge:two"] {
+            e.handle(json!({"op":"extension","kind":"sync","browser":browser,"tabs":[],"tabsAccess":false})).unwrap();
+        }
+        let view = e.handle(json!({"op":"state"})).unwrap();
+        assert_eq!(view["edge"]["granted"], 0);
+        assert_eq!(view["edge"]["sites"].as_array().unwrap().len(), 2);
+    }
     #[test]
     fn proxy_monitor_is_read_only_and_never_opens_desktop_history() {
         let mut e = Engine {

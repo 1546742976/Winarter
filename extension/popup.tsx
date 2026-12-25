@@ -65,7 +65,7 @@ function Popup() {
                 app: data.rule.app ? data.exe : "",
                 domain,
               }
-            : fresh(domain)),
+            : fresh(domain, data.rule?.automatic ? data.exe : "")),
       );
       if (kind !== "get")
         notify(
@@ -131,6 +131,7 @@ function Popup() {
         <>
           <p>
             命中策略　{info.rule ? label(info.rule) : "Clash 原规则"}{" "}
+            {info.rule?.automatic && " · Edge 自动分流"}
             {info.rule?.domain && info.rule.domain !== info.site
               ? " · 继承 " + info.rule.domain
               : ""}

@@ -36,7 +36,8 @@ async function identity() {
 }
 async function snapshot() {
   const result = new Set<string>();
-  if (await web.permissions.contains({ permissions: ["tabs"] })) {
+  const tabsAccess = await web.permissions.contains({ permissions: ["tabs"] });
+  if (tabsAccess) {
     for (const tab of await web.tabs.query({})) {
       if (!tab.url || tab.incognito || !/^https?:\/\//i.test(tab.url)) continue;
       try {
@@ -46,7 +47,7 @@ async function snapshot() {
       }
     }
   }
-  return [...result].slice(0, 1000);
+  return { tabsAccess, tabs: [...result].slice(0, 1000) };
 }
 async function protect(result: Snapshot) {
   if (result.error) return;
@@ -127,7 +128,7 @@ async function sync() {
     const message = {
       kind: "sync",
       browser: await identity(),
-      tabs: await snapshot(),
+      ...(await snapshot()),
     };
     if (safari) {
       await received(await web.runtime.sendNativeMessage(host, message));
@@ -196,6 +197,18 @@ web.alarms.onAlarm.addListener(() => {
 });
 web.alarms.create("connect", { periodInMinutes: 1 });
 web.runtime.onStartup.addListener(sync);
+// Keep the periodic heartbeat, but reflect a navigation or closed tab
+// promptly. Avoid sending a new snapshot on each loading/title update.
+let changed: ReturnType<typeof setTimeout> | undefined;
+function tabsChanged() {
+  if (changed) clearTimeout(changed);
+  changed = setTimeout(sync, 180);
+}
+web.tabs.onUpdated?.addListener((_id, info, tab) => {
+  if (info.url && !tab.incognito) tabsChanged();
+});
+web.tabs.onRemoved?.addListener(tabsChanged);
+web.tabs.onReplaced?.addListener(tabsChanged);
 web.permissions.onAdded?.addListener(sync);
 web.permissions.onRemoved?.addListener(sync);
 sync();

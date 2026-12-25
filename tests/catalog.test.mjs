@@ -4,7 +4,7 @@ import { buildSync } from "esbuild";
 const bundle = buildSync({
   stdin: {
     contents:
-      'export * from "./src/catalog"; export * from "./src/sites"; export * from "./src/types"; export * from "./src/gameFlows";',
+      'export * from "./src/catalog"; export * from "./src/sites"; export * from "./src/types"; export * from "./src/gameFlows"; export * from "./src/edge";',
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -12,6 +12,8 @@ const bundle = buildSync({
   write: false,
 }).outputFiles[0].text;
 const {
+  edgeGroups,
+  edgeOverride,
   siteRoot,
   siteName,
   siteSuggestion,
@@ -42,6 +44,58 @@ function db(rules = [], extra = {}) {
 }
 const flow = (id, host, app, chain = ["DIRECT"]) => ({ id, host, app, chain });
 const group = (rows) => groupRows(rows, true);
+test("Edge identifies tab sources, distinguishes actual routes and limits overrides to Edge", () => {
+  const app = "C:/Program Files/Microsoft/Edge/Application/msedge.exe";
+  const site = (domain, action, tab = false) => ({
+    domain,
+    app,
+    tab,
+    action,
+    source: "automatic",
+  });
+  const state = db([], {
+    edge: {
+      exe: "msedge.exe",
+      profiles: 1,
+      granted: 1,
+      sites: [
+        site("api.github.com", "proxy"),
+        site("github.com", "proxy", true),
+        site("www.douyin.com", "direct"),
+        site("a.github.io", "follow"),
+        site("b.github.io", "follow"),
+        site("notgithub.com", "follow"),
+      ],
+    },
+    connections: [
+      flow("1", "api.github.com", app, ["Proxy"]),
+      flow("2", "github.com", "chrome.exe"),
+      flow("3", "www.douyin.com", app),
+      flow("4", "a.github.io", app, ["Relay"]),
+    ],
+  });
+  const all = edgeGroups(state, "", "all", false, true);
+  assert.equal(all.length, 5);
+  assert.equal(all[0].members[0].domain, "github.com");
+  assert.equal(all[0].members.length, 2);
+  assert.equal(all[0].members[0].flows.length, 0);
+  assert.equal(edgeGroups(state, "", "proxy", false, true).length, 2);
+  assert.equal(edgeGroups(state, "", "direct", false, false).length, 1);
+  assert.equal(edgeGroups(state, "", "all", true, false).length, 1);
+  assert.equal(
+    edgeGroups(state, "抖音", "all", false, true)[0].root,
+    "douyin.com",
+  );
+  const exception = edgeOverride(
+    state.policy.rules,
+    all[0].members[1],
+    "direct",
+  );
+  assert.equal(exception.domain, "api.github.com");
+  assert.equal(exception.action, "direct");
+  assert.equal(exception.app, app);
+  assert.equal(state.policy.rules.length, 0);
+});
 test("directory creation estimates are opt-in and never replace an installer date", () => {
   const stamp = new Date(2024, 3, 16, 12).getTime();
   const apps = [

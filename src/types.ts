@@ -1,5 +1,6 @@
 export type Action = "direct" | "proxy" | "follow" | "named" | "block";
 export type Rule = {
+  automatic?: boolean;
   id: string;
   domain: string;
   app: string;
@@ -17,6 +18,7 @@ export type Policy = {
   rules: Rule[];
   manual: boolean;
   appsFirst: boolean;
+  edgeAuto?: boolean;
   defaultProxy: string;
   lastResort: Action;
   protect: boolean;
@@ -78,7 +80,17 @@ export type LibraryGame = {
   running: boolean;
 };
 export type Conflict = { index: number; by: number; same: boolean };
+export type EdgeSite = {
+  domain: string;
+  app: string;
+  tab: boolean;
+  source: "automatic" | "subscription" | "site" | "app";
+  action: Action;
+  fallback: boolean;
+  ruleId?: string | null;
+};
 export type State = {
+  edge?: { profiles: number; granted: number; sites: EdgeSite[]; exe: string };
   platform?: string;
   policy: Policy;
   rev: number;

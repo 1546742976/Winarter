@@ -97,7 +97,7 @@ impl Table {
     // compile() has already resolved the preferred group, backup and last
     // resort. Never carry those choices over to an unsynchronised policy.
     fn new(policy: &Policy, lines: Option<&[String]>) -> Self {
-        let enabled = policy.rules.iter().filter(|r| !r.disabled);
+        let enabled = policy.routes();
         let lines = lines.filter(|lines| {
             enabled.clone().count() == lines.len()
                 && enabled.clone().zip(*lines).all(|(r, l)| {
@@ -212,6 +212,33 @@ mod tests {
         );
         table.inherited = crate::games::inherited(&policy, &[], 7897);
         assert_eq!(table.route(engine, "play.test", 3123), Route::Original);
+    }
+
+    #[test]
+    fn edge_auto_routes_use_the_same_independent_socket_and_fail_closed_for_proxy() {
+        let mut p = policy();
+        p.edge_auto = true;
+        let (lines, _) = p
+            .compile(Some(&HashSet::from(["Overseas".to_string()])))
+            .unwrap();
+        let on = Table::new(&p, Some(&lines));
+        let off = Table::new(&p, None);
+        let path = format!("/browser/{}", crate::rules::edge::EXE.to_ascii_uppercase());
+        let edge = path.as_str();
+        assert_eq!(
+            on.route(edge, "www.youtube.com", 443),
+            Route::Proxy("Overseas")
+        );
+        assert_eq!(on.route(edge, "unknown.example", 443), Route::Original);
+        assert_eq!(on.route(edge, "www.douyin.com", 443), Route::Direct);
+        assert_eq!(off.route(edge, "www.douyin.com", 443), Route::Direct);
+        assert_eq!(off.route(edge, "www.youtube.com", 443), Route::Deny);
+        assert_eq!(off.route(edge, "unknown.example", 443), Route::Deny);
+        assert_eq!(
+            on.route("msedgewebview2.exe", "www.youtube.com", 443),
+            Route::Original
+        );
+        assert_eq!(on.route("game.exe", "www.youtube.com", 443), Route::Direct);
     }
 
     #[test]

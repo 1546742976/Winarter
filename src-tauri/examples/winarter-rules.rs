@@ -42,8 +42,7 @@ fn main() -> Result<()> {
             println!(
                 "{}",
                 serde_json::to_string(
-                    &p.rules
-                        .iter()
+                    &p.routes()
                         .filter(
                             |r| r.matches(args.get(2).map(String::as_str).unwrap_or_default(), &h)
                         )

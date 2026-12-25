@@ -2,6 +2,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+pub(crate) mod edge;
 
 pub const KEY: &str = "winarter-v1";
 pub const ENTRY: &str = "SUB-RULE,(DST-PORT,1-65535),winarter-v1";
@@ -23,6 +24,10 @@ pub enum GameMode {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Rule {
+    // Set exclusively on derived rules. A browser or RPC caller cannot
+    // supply a generated condition or add it to the persisted policy.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
     pub id: String,
     pub domain: String,
     pub app: String,
@@ -53,6 +58,8 @@ pub struct Policy {
     pub rules: Vec<Rule>,
     pub manual: bool,
     pub apps_first: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edge_auto: bool,
     pub default_proxy: String,
     pub last_resort: Action,
     pub protect: bool,
@@ -69,6 +76,7 @@ impl Default for Policy {
             rules: vec![],
             manual: false,
             apps_first: false,
+            edge_auto: false,
             default_proxy: String::new(),
             last_resort: Action::Block,
             protect: true,
@@ -142,12 +150,22 @@ fn host_covers(p: &str, h: &str, exact: bool) -> bool {
 }
 impl Rule {
     pub fn matches(&self, app: &str, host: &str) -> bool {
-        !self.disabled && app_covers(&self.app, app) && host_covers(&self.domain, host, self.exact)
+        !self.disabled
+            && app_covers(&self.app, app)
+            && host_covers(&self.domain, host, self.exact)
+            && (!self.automatic || !self.domain.is_empty() || edge::dns_host(host))
     }
     fn covers(&self, b: &Rule) -> bool {
         self.matches(&b.app, &b.domain) && (!self.exact || b.exact || self.domain.is_empty())
     }
     pub fn condition(&self) -> String {
+        if self.automatic && self.domain.is_empty() {
+            return format!(
+                "AND,((PROCESS-NAME,{}),(DOMAIN-REGEX,{}))",
+                self.app,
+                edge::DNS
+            );
+        }
         let process = if self.app.contains(['\\', '/']) {
             "PROCESS-PATH"
         } else {
@@ -170,9 +188,8 @@ impl Policy {
         ensure!(
             !self.default_proxy.is_empty()
                 || !self
-                    .rules
-                    .iter()
-                    .any(|r| !r.disabled && matches!(r.action, Action::Proxy | Action::Named)),
+                    .routes()
+                    .any(|r| matches!(r.action, Action::Proxy | Action::Named)),
             "请先在设置中选择默认代理"
         );
         Ok(())
@@ -300,7 +317,8 @@ impl Policy {
             Action::Follow => "PASS",
             _ => "REJECT",
         };
-        for r in self.rules.iter().filter(|r| !r.disabled) {
+        let mut auto_warning = false;
+        for r in self.routes() {
             let target = match r.action {
                 Action::Direct => "DIRECT",
                 Action::Follow => "PASS",
@@ -331,7 +349,13 @@ impl Policy {
                                 && available.is_none_or(|a| a.contains(*s))
                         })
                         .unwrap_or(last);
-                    if candidate != preferred {
+                    if candidate != preferred && r.automatic {
+                        if !auto_warning {
+                            warnings
+                                .push(format!("Edge 自动分流的默认代理不可用，改用 {candidate}"));
+                            auto_warning = true;
+                        }
+                    } else if candidate != preferred {
                         warnings.push(format!(
                             "{} {}：{} 不可用，改用 {}",
                             r.app, r.domain, preferred, candidate
@@ -356,6 +380,7 @@ mod tests {
     use super::*;
     fn rule(id: &str, app: &str, host: &str) -> Rule {
         Rule {
+            automatic: false,
             id: id.into(),
             app: app.into(),
             domain: host.into(),
@@ -369,6 +394,62 @@ mod tests {
             game_mode: None,
             accelerator: String::new(),
         }
+    }
+    #[test]
+    fn edge_auto_compiles_site_exceptions_without_mutating_saved_rules() {
+        let edge = if cfg!(target_os = "macos") {
+            "Microsoft Edge"
+        } else if cfg!(target_os = "linux") {
+            "msedge"
+        } else {
+            "msedge.exe"
+        };
+        let mut policy: Policy = serde_json::from_value(json!({
+            "appsFirst":true, "edgeAuto":true, "defaultProxy":"Overseas",
+            "rules":[
+                {"id":"edge","domain":"","app":edge,"action":"direct"},
+                {"id":"other","domain":"","app":"other.exe","action":"direct"},
+                {"id":"site","domain":"example.org","app":"","action":"proxy"},
+                {"id":"deny","domain":"deny.google.com","app":edge,"action":"block"}
+            ]
+        }))
+        .unwrap();
+        policy.normalize().unwrap();
+        let (lines, warnings) = policy.compile(None).unwrap();
+        assert!(warnings.is_empty());
+        let pos = |line: String| {
+            lines
+                .iter()
+                .position(|s| s == &line)
+                .unwrap_or_else(|| panic!("missing {line}"))
+        };
+        let global = pos("DOMAIN-SUFFIX,example.org,Overseas".into());
+        let default = pos(format!("PROCESS-NAME,{edge},DIRECT"));
+        assert!(
+            global < default,
+            "An Edge direct default masked the user's website rule"
+        );
+        assert!(pos("PROCESS-NAME,other.exe,DIRECT".into()) < global);
+        let scoped = |domain: &str, target: &str| {
+            pos(format!(
+                "AND,((PROCESS-NAME,{edge}),(DOMAIN-SUFFIX,{domain})),{target}"
+            ))
+        };
+        assert!(scoped("deny.google.com", "REJECT") < scoped("google.com", "Overseas"));
+        assert!(scoped("google.com", "Overseas") < default);
+        assert!(scoped("douyin.com", "DIRECT") < default);
+        let original = lines
+            .iter()
+            .position(|l| l.contains("DOMAIN-REGEX") && l.ends_with(",PASS"))
+            .unwrap();
+        assert!(original > scoped("douyin.com", "DIRECT") && original < default);
+        let mut stored = serde_json::to_value(&policy).unwrap();
+        assert_eq!(stored["rules"].as_array().unwrap().len(), 4);
+        stored["edgeAuto"] = json!(false);
+        let ordinary: Policy = serde_json::from_value(stored).unwrap();
+        let (old, _) = ordinary.compile(None).unwrap();
+        assert_eq!(old.len(), 4);
+        assert_eq!(old[1], format!("PROCESS-NAME,{edge},DIRECT"));
     }
     #[test]
     fn sanitize() {

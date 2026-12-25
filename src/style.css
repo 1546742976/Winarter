@@ -914,6 +914,95 @@ option {
   margin-top: 14px;
   gap: 10px;
 }
+.edgeIntro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.edgeIntro strong {
+  font-size: 16px;
+}
+.edgeIntro p {
+  margin: 7px 0 0;
+}
+.edgeIntro button {
+  flex-shrink: 0;
+}
+.edgeIntro .chip {
+  font-size: 12px;
+  padding: 2px 9px;
+}
+.edgeGrid {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) 58px 82px 82px 14px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+}
+.edgeItem {
+  background: transparent;
+  width: 100%;
+  text-align: left;
+  border-radius: 0;
+  font-size: 13px;
+  font-weight: 400;
+}
+.edgeName {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.edgeName svg {
+  color: var(--muted);
+}
+.edgeName,
+.edgeName span {
+  min-width: 0;
+}
+.edgeName b,
+.edgeName small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.edgeName b {
+  font-size: 14px;
+}
+.edgeName small {
+  font-size: 12px;
+  margin-top: 2px;
+}
+.edgeDetail select {
+  width: 100%;
+  margin-top: 12px;
+}
+.edgeDetail dl {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+@media (max-width: 1020px) {
+  .edgeSplit {
+    gap: 14px;
+    grid-template-columns: minmax(0, 1fr) 252px;
+  }
+  .edgeGrid {
+    grid-template-columns: minmax(90px, 1fr) 45px 70px 74px;
+    gap: 5px;
+  }
+  .edgeGrid > :last-child,
+  .edgeName svg {
+    display: none;
+  }
+  .edgeGrid,
+  .edgeGrid .muted {
+    font-size: 12px;
+  }
+  .edgeDetail {
+    padding: 16px;
+  }
+}
 .detail button {
   min-height: 36px;
 }

@@ -113,6 +113,53 @@ def test(home):
                 page.locator('nav').get_by_role('button',name=name,exact=True).click()
             expect(page.get_by_text('本地编辑模式',exact=False)).to_be_visible()
             shot('dashboard')
+            # Isolated extension snapshots exercise the same Rust RPC that
+            # receives authorized tab domains. No real tabs are read.
+            before = rpc({'op':'state'})
+            edge_exe = before['edge']['exe']
+            def edge_sync(tabs):
+                rpc(dict(op='extension',kind='sync',browser='edge:fixture',tabs=tabs,tabsAccess=True))
+            edge_sync(['www.youtube.com','music.youtube.com','portal.example.edu.cn',
+                       'www.douyin.com','unknown.example','https://github.com/login?discard=private'])
+            tab('网站管理')
+            button('Edge 自动分流').click()
+            button('开启 Edge 自动分流').click()
+            expect(button('关闭 Edge 自动分流')).to_be_visible()
+            expect(page.locator('.edgeList .edgeItem')).to_have_count(5)
+            button('Edge 筛选代理').click()
+            expect(page.locator('.edgeList .edgeItem')).to_have_count(2)
+            expect(page.locator('.edgeList')).to_contain_text('YouTube')
+            button('Edge 筛选直连').click()
+            expect(page.locator('.edgeList .edgeItem')).to_have_count(2)
+            expect(page.locator('.edgeList')).to_contain_text('portal.example.edu.cn')
+            if page.locator('.toast').is_visible(): page.locator('.toast').click()
+            button('Edge 筛选全部').click()
+            page.locator('.edgeList .edgeItem').filter(has_text='YouTube').click()
+            page.get_by_label('Edge 当前域名').select_option(label='music.youtube.com')
+            page.locator('main').evaluate('(el)=>el.scrollTop=0')
+            shot('edge-auto')
+            page.set_viewport_size({'width':900,'height':620})
+            shot('edge-auto-small')
+            page.set_viewport_size({'width':1220,'height':800})
+            button('仅在 Edge 直连').click()
+            expect(page.locator('aside.edgeDetail')).to_contain_text('网站规则')
+            saved_edge=rpc({'op':'state'})
+            assert saved_edge['policy']['edgeAuto']
+            assert len(saved_edge['policy']['rules']) == len(before['policy']['rules'])+1
+            picked=next(r for r in saved_edge['policy']['rules'] if r['domain']=='music.youtube.com')
+            assert picked['app']==edge_exe and picked['action']=='direct'
+            assert 'discard' not in json.dumps(saved_edge)
+            button('关闭 Edge 自动分流').click()
+            expect(button('开启 Edge 自动分流')).to_be_visible()
+            assert not rpc({'op':'state'})['policy'].get('edgeAuto')
+            button('取消这条例外').click()
+            button('取消设置').click()
+            expect(page.get_by_role('dialog')).to_have_count(0)
+            expect(button('取消这条例外')).to_have_count(0)
+            assert rpc({'op':'state'})['policy']==before['policy']
+            edge_sync([])
+            tab('网络概览')
+            print('Edge automatic decisions, filtering, narrow layout and scoped exception passed')
             tab('应用管理')
             button('Steam直连').click()
             expect(button('Steam直连')).to_have_attribute('aria-pressed','true')

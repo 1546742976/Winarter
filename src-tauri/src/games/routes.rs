@@ -129,12 +129,12 @@ fn compile_routes(
     stable: &[String],
     derived: &Inherited,
 ) -> Option<(Vec<String>, Vec<String>)> {
-    if derived.0.is_empty() || stable.len() != policy.rules.iter().filter(|r| !r.disabled).count() {
+    if derived.0.is_empty() || stable.len() != policy.routes().count() {
         return None;
     }
     let mut lines = Vec::new();
     let mut ids = Vec::new();
-    for (rule, line) in policy.rules.iter().filter(|r| !r.disabled).zip(stable) {
+    for (rule, line) in policy.routes().zip(stable) {
         lines.push(line.clone());
         let Some(links) = derived.0.get(&rule.id) else {
             continue;
@@ -285,6 +285,25 @@ mod tests {
             }],
         };
         (policy, booster)
+    }
+    #[test]
+    fn edge_auto_retains_selected_accelerator_port_and_original_site_priority() {
+        let (mut p, device) = sample();
+        p.edge_auto = true;
+        let (stable, _) = p.compile(None).unwrap();
+        let (lines, ids) = expand(&p, &stable, &[device], 7897).unwrap();
+        assert_eq!(ids, ["game"]);
+        assert_eq!(lines.len(), stable.len() + 2);
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("DST-PORT,3123") && l.ends_with(",Node")));
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.contains("DOMAIN-SUFFIX,youtube.com"))
+                .count(),
+            1
+        );
     }
     #[test]
     fn insert_only_scoped_ports_in_policy_order_and_keep_fallback() {
