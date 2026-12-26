@@ -89,6 +89,8 @@ if (["linux", "darwin"].includes(process.platform)) {
       version,
       count: 4,
       running: false,
+      worker: "stopped",
+      online: null,
     });
     manage("--remove-mcp");
     manage("--sync-mcp");
