@@ -8,9 +8,9 @@
 
 | 系统 | 命令 |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\Winarter-0.1.10-windows-x64.exe -Algorithm SHA256` |
-| macOS 终端 | `shasum -a 256 Winarter-0.1.10-macos-universal.dmg` |
-| Linux 终端 | `sha256sum Winarter-0.1.10-linux-x64.AppImage` |
+| Windows PowerShell | `Get-FileHash .\Winarter-0.1.11-windows-x64.exe -Algorithm SHA256` |
+| macOS 终端 | `shasum -a 256 Winarter-0.1.11-macos-universal.dmg` |
+| Linux 终端 | `sha256sum Winarter-0.1.11-linux-x64.AppImage` |
 
 校验值用于核对下载内容。如果系统安全策略禁止安装未签名或未公证的应用，请使用组织允许的安装方式。
 
@@ -191,10 +191,10 @@ codex mcp get winarter
 
 1. 对已设「默认代理」或指定策略的应用，点右侧「检测与配置」。程序会检查 Clash Verge 混合端口的监听进程、SOCKS5 握手、系统代理、TUN、常用代理变量及 ProxiFyre 状态。只在本机检查，不请求外部网站。「已连接本机代理」只说明流量到达代理端口，最终出口请看「流量去向」。
 2. 使用**完整程序路径**并确认 Winarter 规则已生效。应用已运行时先自行退出，再点「代理启动」。启动前会重新核对规则、程序路径和端口。代理参数只传给新进程及其子进程，保留原来的 NO_PROXY 和系统设置。应用可能忽略这些变量，商店程序也可能需要通过自己的启动入口运行。
-3. 在「安全保护」开启「应用代理守护」，当前账户登录后会自动运行。该脚本独立于窗口和 WinarterGuard，约每 8 秒跟随规则和端口更新启动配置。它不会自动启动、重启或注入其他进程。关闭守护会停止脚本并取消自己的登录自启，保留现有的 Winarter 规则。
+3. 在「安全保护 → 应用代理守护」或「应用管理」中代理应用的详情里，脚本停着时点「开启守护」，运行中点「重启守护」。这两个按钮只操作当前账户的守护脚本，保留登录自启设置。即使已设自启，脚本意外退出后也能一键恢复。脚本约每 8 秒更新一次应用启动配置，独立于窗口和 WinarterGuard，不会重启应用或改变系统代理。要在下次登录时自动运行，请在「安全保护」点「开启登录自启」。点「关闭守护」会停止脚本并取消它的登录自启，保留规则。
 4. 可选的「导出 ProxiFyre 规则」生成单个规则对象，只列出有效的完整路径，默认只转发 TCP，不包含子进程。使用前请核对自己的 ProxiFyre 排除项、端口及其他代理配置。导出不会写入第三方服务或启动该服务。修改规则后需重新导出。
 
-脚本及其配置位于 %LOCALAPPDATA%\Winarter\AppProxy。启动配置只保存规则编号和回环代理变量，状态文件只保存最近一次检查的版本、端口状态和时间。手动导出的 proxifyre-rule.json 包含本地应用路径，请勿公开分享。若本机策略限制脚本运行，仍可使用普通的分流规则和流量快查。
+脚本及其配置位于 %LOCALAPPDATA%\Winarter\AppProxy。启动配置只保存规则编号和回环代理变量，状态文件只保存脚本进程号、最近一次检查的规则版本、端口状态和时间。手动导出的 proxifyre-rule.json 包含本地应用路径，请勿公开分享。若本机策略限制脚本运行，仍可使用普通的分流规则和流量快查。
 
 ### 升级 WinarterGuard
 

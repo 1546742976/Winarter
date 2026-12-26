@@ -92,9 +92,58 @@ try {
     $handle=[IO.File]::Open((Join-Path $directory 'watch.lock'),'OpenOrCreate','ReadWrite','None')
     try { Assert-ProxyTest (Test-WinarterWatch) 'one watcher per user' } finally { $handle.Dispose() }
     Assert-ProxyTest (!(Test-WinarterWatch)) 'watch releases lock'
+    # Use a real hidden watcher in a temporary copy. Only the diagnostics
+    # are synthetic. No startup registry or production data is used.
+    & {
+        $fixture = Join-Path $root 'app-proxy.ps1'
+        $runner = Join-Path $root 'watch-test.ps1'
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\scripts\app-proxy.ps1') -Destination $fixture
+        $tempHome = $root
+        . $fixture -Mode Library
+        $root=$directory=$tempHome
+        $installed=$fixture
+        $watchKey='InvalidTestDrive:\do-not-modify-startup'
+        $watchArgs='-NoProfile -NonInteractive -WindowStyle Hidden -File "' + $runner + '"'
+        $beat=Join-Path $directory 'status.json'
+        $controller=Join-Path $directory 'control.lock'
+        $body=@'
+. (Join-Path $PSScriptRoot 'app-proxy.ps1') -Mode Library
+$root=$directory=$PSScriptRoot
+$installed=Join-Path $directory 'app-proxy.ps1'
+function Get-WinarterCheck {
+    @{state=@{status='offline';rev=19;timestamp=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()}}
+}
+Start-WinarterWatch
+'@
+        [IO.File]::WriteAllText($runner,$body,$utf)
+        try {
+            Write-WinarterData $beat @{rev=19;status='ready';watchPid=-1}
+            $beforeModules = $env:PSModulePath
+            Invoke-WinarterWatchAction 'Start'
+            Assert-ProxyTest ($env:PSModulePath -ceq $beforeModules) 'launcher keeps the caller module path'
+            $first=Read-WinarterData $beat
+            Assert-ProxyTest ((Test-WinarterWatch) -and $first.watchPid -gt 0 -and $first.status -eq 'offline') 'start verified even with Clash offline'
+            Invoke-WinarterWatchAction 'Start'
+            Assert-ProxyTest ((Read-WinarterData $beat).watchPid -eq $first.watchPid) 'start is idempotent'
+            $busy=[IO.File]::Open($controller,'Open','ReadWrite','None')
+            $rejected=$false
+            try { Invoke-WinarterWatchAction 'Restart' } catch [IO.IOException] { $rejected=$true } finally { $busy.Dispose() }
+            Assert-ProxyTest ($rejected -and (Test-WinarterWatch) -and (Read-WinarterData $beat).watchPid -eq $first.watchPid) 'concurrent command cannot stop the running watch'
+            Invoke-WinarterWatchAction 'Restart'
+            $second=Read-WinarterData $beat
+            Assert-ProxyTest ((Test-WinarterWatch) -and $second.watchPid -gt 0 -and $second.watchPid -ne $first.watchPid) 'restart confirms a new process'
+            Invoke-WinarterWatchAction 'Stop'
+            Assert-ProxyTest (!(Test-WinarterWatch)) 'watch stops cooperatively'
+            Invoke-WinarterWatchAction 'Restart'
+            Assert-ProxyTest ((Test-WinarterWatch) -and (Read-WinarterData $beat).watchPid -ne $second.watchPid) 'restart recovers after an unexpected stop'
+            Write-Host 'Isolated watcher start, duplicate prevention, restart and recovery passed.'
+        } finally {
+            Stop-WinarterWatch
+        }
+    }
     Write-Host 'Winarter proxy precedence, ownership, live configuration, pause, privacy and lock checks passed.'
 } finally {
-    foreach ($name in @('watch.lock','clash-verge.yaml','verge.yaml','profiles.json','proxifyre-rule.json')) {
+    foreach ($name in @('watch.lock','clash-verge.yaml','verge.yaml','profiles.json','proxifyre-rule.json','app-proxy.ps1','watch-test.ps1','control.lock','status.json')) {
         $file = Join-Path $directory $name
         if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }
     }

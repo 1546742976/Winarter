@@ -51,6 +51,18 @@ pub fn cleanup() -> Result<()> {
     }
     Ok(())
 }
+// Only the watcher holds watch.lock without sharing. This read-only probe
+// avoids a PowerShell process and a full network scan on every app selection.
+fn watching(lock: &Path) -> Result<bool> {
+    use std::io::ErrorKind;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    match fs::File::open(lock) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Ok(true),
+        Err(e) => Err(e).context("无法读取守护脚本状态"),
+    }
+}
 pub fn run(req: &Value) -> Result<Value> {
     #[cfg(debug_assertions)]
     ensure!(
@@ -58,8 +70,14 @@ pub fn run(req: &Value) -> Result<Value> {
         "测试环境禁止操作本机代理"
     );
     let mode = match req["action"].as_str() {
+        Some("watching") => {
+            let lock = script_path()?.with_file_name("watch.lock");
+            return Ok(json!(watching(&lock)?));
+        }
         Some("check") => "Check",
         Some("configure") => "Configure",
+        Some("start") => "Start",
+        Some("restart") => "Restart",
         Some("enable") => "Enable",
         Some("disable") => "Disable",
         Some("export") => "Export",
@@ -119,6 +137,8 @@ pub fn run(req: &Value) -> Result<Value> {
         output.status.success(),
         if mode == "Launch" {
             "未启动。请用普通用户身份操作，确认应用已退出、规则生效且本机代理未暂停。"
+        } else if matches!(mode, "Start" | "Restart" | "Enable") {
+            "未能确认守护脚本启动。请稍后检查代理，若仍未运行，请检查 Windows PowerShell 的脚本执行权限。"
         } else {
             "代理检测未完成，请检查 Windows PowerShell、脚本执行权限和本机配置。"
         }
@@ -128,4 +148,26 @@ pub fn run(req: &Value) -> Result<Value> {
         crate::platform::reveal(script.parent().unwrap())?;
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watcher_probe_distinguishes_live_lock_from_missing_and_stale_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watch.lock");
+        assert!(!watching(&path).unwrap());
+        assert!(!path.exists());
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(watching(&path).unwrap());
+        drop(lock);
+        assert!(!watching(&path).unwrap());
+    }
 }

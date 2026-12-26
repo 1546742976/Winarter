@@ -1,16 +1,16 @@
-## Winarter 0.1.10 · 版本更新
+## Winarter 0.1.11 · 版本更新
 
-Windows 新增 Edge 自动分流。在网站管理里查看 Edge 识别的域名、标签页、命中依据和实际出口。开启后保留指定的网站例外，常用服务自动直连或代理，其余域名沿用原订阅。
+Windows 的「安全保护」和「应用管理」新增守护脚本快捷按钮。脚本停止时可一键开启，运行时可一键重启。保留原来的登录自启设置和代理规则。
 
 ### 下载
 
 | 系统 | 安装包 |
 | --- | --- |
-| Windows x64 | `Winarter-0.1.10-windows-x64.exe` |
-| Debian / Ubuntu x64 | `Winarter-0.1.10-linux-x64.deb` |
-| Fedora 等 x64 | `Winarter-0.1.10-linux-x64.rpm` |
-| Linux x64 便携 | `Winarter-0.1.10-linux-x64.AppImage` |
-| macOS Intel 和 Apple 芯片通用 | `Winarter-0.1.10-macos-universal.dmg` |
+| Windows x64 | `Winarter-0.1.11-windows-x64.exe` |
+| Debian / Ubuntu x64 | `Winarter-0.1.11-linux-x64.deb` |
+| Fedora 等 x64 | `Winarter-0.1.11-linux-x64.rpm` |
+| Linux x64 便携 | `Winarter-0.1.11-linux-x64.AppImage` |
+| macOS Intel 和 Apple 芯片通用 | `Winarter-0.1.11-macos-universal.dmg` |
 
 请用 `SHA256SUMS.txt` 核对下载内容。Windows 为主平台，Linux 和 macOS 为预览版。Windows 未使用商业证书签名，Mac 使用本地签名且未经过 Apple 公证。
 
@@ -24,4 +24,4 @@ Windows 新增 Edge 自动分流。在网站管理里查看 Edge 识别的域名
 
 **保护范围有限。** Windows 需要另行授权安装保护服务，系统保护针对按完整路径设置的应用。域名拦截依赖已授权的扩展，无法覆盖已有连接与故障检测前的请求。Chromium 和 Firefox 提供本机加载版，Safari 扩展为测试预览，启用受签名和系统限制。
 
-[首次接入、浏览器配置与卸载恢复](https://github.com/1546742976/Winarter/blob/v0.1.10/docs/guide.md) · [查看界面和项目说明](https://github.com/1546742976/Winarter/tree/v0.1.10)
+[首次接入、浏览器配置与卸载恢复](https://github.com/1546742976/Winarter/blob/v0.1.11/docs/guide.md) · [查看界面和项目说明](https://github.com/1546742976/Winarter/tree/v0.1.11)

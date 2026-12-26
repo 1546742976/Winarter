@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Play, RotateCw } from "lucide-react";
 import { rpc } from "./api";
 import { useApp } from "./store";
 import { base, type Rule } from "./types";
@@ -43,27 +44,51 @@ function reason(report: Report) {
   if (!report.linked || report.applied !== true) return "尚未确认应用规则生效";
   return "";
 }
-function running(report: Report) {
-  if (!report.watching) return report.autostart ? "等待守护启动" : "守护未开启";
+function running(report: Report, watching = report.watching) {
+  if (!watching) return report.autostart ? "守护已停止" : "守护未开启";
   return report.healthy ? "守护运行中" : "守护等待检查";
 }
+type Action =
+  | "check"
+  | "configure"
+  | "start"
+  | "restart"
+  | "enable"
+  | "disable"
+  | "export"
+  | "launch";
 function useProxyCheck() {
   const { state, tell, say } = useApp();
   const [report, setReport] = useState<Report>();
-  const [working, setWorking] = useState(false);
+  const [pending, setPending] = useState<Action>();
+  const [watching, setWatching] = useState<boolean>();
   const [error, setError] = useState("");
-  async function check(
-    action:
-      | "check"
-      | "configure"
-      | "enable"
-      | "disable"
-      | "export"
-      | "launch" = "check",
-    rule?: Rule,
-  ) {
+  const working = !!pending;
+  useEffect(() => {
     if (working) return;
-    setWorking(true);
+    let active = true;
+    const refresh = async () => {
+      if (document.hidden) return;
+      try {
+        const live = await rpc<boolean>("appProxy", { action: "watching" });
+        if (active) setWatching(live);
+      } catch {
+        // A full check or the manual recovery action can still be used.
+        if (active) setWatching(undefined);
+      }
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 8000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [working]);
+  async function check(action: Action = "check", rule?: Rule) {
+    if (working) return;
+    setPending(action);
     setError("");
     try {
       let next = await rpc<Report>("appProxy", {
@@ -81,21 +106,53 @@ function useProxyCheck() {
         next = await rpc<Report>("appProxy", { action: "check" });
       }
       setReport(next);
+      setWatching(next.watching);
       if (action === "export")
         tell("已生成 proxifyre-rule.json，原服务配置保持不变");
       if (action === "configure")
         tell(reason(next) || "已更新本机代理启动配置，现有进程保持不变");
-      if (action === "enable") tell("应用守护已启动，登录后自动运行");
+      if (action === "enable" || action === "start" || action === "restart") {
+        if (!next.watching) throw new Error("守护未运行，请重新检查代理");
+        if (action === "enable") tell("应用守护已启动，登录后自动运行");
+        else
+          tell(
+            (action === "restart" ? "应用守护已重启" : "应用守护已开启") +
+              (next.healthy ? "" : "，等待脚本完成检查"),
+          );
+      }
     } catch (e) {
       setError(String(e));
       say(e);
     } finally {
-      setWorking(false);
+      setPending(undefined);
     }
   }
+  const live = watching ?? report?.watching;
+  const restart = live === true;
+  const Icon = restart ? RotateCw : Play;
+  const watchButton = (
+    <button
+      className="primary"
+      disabled={working}
+      title="只操作应用代理守护脚本，保留当前登录自启设置"
+      onClick={() => check(restart ? "restart" : "start")}
+    >
+      <Icon size={14} aria-hidden />
+      {pending === "restart"
+        ? "重启中…"
+        : pending === "start"
+          ? "开启中…"
+          : restart
+            ? "重启守护"
+            : "开启守护"}
+    </button>
+  );
   return {
     report: report?.rev === state.rev ? report : undefined,
     working,
+    pending,
+    watching: live,
+    watchButton,
     error,
     check,
   };
@@ -103,7 +160,8 @@ function useProxyCheck() {
 
 export function AppProxy({ rule }: { rule: Rule }) {
   const { confirm, navigate, state } = useApp();
-  const { working, report, check, error } = useProxyCheck();
+  const { working, pending, watching, watchButton, report, check, error } =
+    useProxyCheck();
   const sample = report?.rows.find((r) => r.id === rule.id);
   const warning =
     report &&
@@ -124,7 +182,7 @@ export function AppProxy({ rule }: { rule: Rule }) {
       {report && (
         <p>
           端口 {report.port || "—"} · {statusText[report.status]} ·{" "}
-          {running(report)}
+          {running(report, watching)}
         </p>
       )}
       {sample && report && (
@@ -160,8 +218,9 @@ export function AppProxy({ rule }: { rule: Rule }) {
       {error && <p role="alert">{error}</p>}
       <div className="flex wrap">
         <button disabled={working} onClick={() => check("configure")}>
-          {working ? "检测中…" : "检测与配置"}
+          {pending === "configure" ? "检测中…" : "检测与配置"}
         </button>
+        {watchButton}
         {sample && (
           <button
             disabled={
@@ -195,37 +254,60 @@ export function AppProxy({ rule }: { rule: Rule }) {
 }
 
 export function ProxyWatch() {
-  const { working, report, check, error } = useProxyCheck();
+  const { working, pending, watching, watchButton, report, check, error } =
+    useProxyCheck();
   const { confirm } = useApp();
   useEffect(() => {
     check();
   }, []);
-  const enabled = report?.autostart || report?.watching;
   return (
     <section className="panel proxyWatch">
       <div className="flex wrap">
         <h3>应用代理守护</h3>
-        {report && <span className="chip">{running(report)}</span>}
-        <button className="push" onClick={() => check()} disabled={working}>
-          {working ? "检测中…" : "检查代理"}
-        </button>
         {report && (
+          <span className="chip" role="status">
+            {running(report, watching)}
+          </span>
+        )}
+        <button className="push" onClick={() => check()} disabled={working}>
+          {pending === "check" ? "检测中…" : "检查代理"}
+        </button>
+        {watchButton}
+        {(watching || report?.autostart) && (
           <button
-            onClick={() =>
-              enabled
-                ? check("disable")
-                : confirm(
-                    "开启应用守护？",
-                    "当前账户登录后自动检测已启用的代理应用，跟随规则和端口更新启动配置。不会重启应用或改变系统代理。",
-                    "开启守护",
-                    () => check("enable"),
-                  )
-            }
             disabled={working}
+            title="停止应用守护并取消登录自启"
+            onClick={() => check("disable")}
           >
-            {enabled ? "关闭守护" : "开启守护"}
+            {pending === "disable"
+              ? "关闭中…"
+              : watching
+                ? "关闭守护"
+                : "取消登录自启"}
           </button>
         )}
+      </div>
+      <div className="flex wrap">
+        <small>开启或重启仅影响守护脚本，保留登录自启设置。</small>
+        {report &&
+          (report.autostart ? (
+            <small>登录自启已开</small>
+          ) : (
+            <button
+              className="link"
+              onClick={() =>
+                confirm(
+                  "开启应用守护登录自启？",
+                  "当前账户登录后自动检测已启用的代理应用，跟随规则和端口更新启动配置。不会重启应用或改变系统代理。",
+                  "确认开启",
+                  () => check("enable"),
+                )
+              }
+              disabled={working}
+            >
+              开启登录自启
+            </button>
+          ))}
       </div>
       {error && <p role="alert">{error}</p>}
       {report && (

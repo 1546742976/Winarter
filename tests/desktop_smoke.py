@@ -35,6 +35,8 @@ def test(home):
     launches = []
     bindings = set()
     helpers = []
+    watch = dict(watching=False, autostart=True)
+    watch_actions = []
     def rpc(obj):
         if obj['op']=='pick':
             return manually_added
@@ -74,10 +76,21 @@ def test(home):
                 [EXE,commands[obj['op']]],env={**os.environ,'WINARTER_TEST_ROOT':str(home)},
                 timeout=18,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))
         if obj['op']=='appProxy':
-            assert obj['action'] in ('configure','check')
+            action = obj['action']
+            if action == 'watching':
+                return watch['watching']
+            if action in ('start','restart','enable','disable'):
+                watch_actions.append(action)
+                if action in ('start','restart'):
+                    assert watch['watching'] == (action == 'restart')
+                else:
+                    watch['autostart'] = action == 'enable'
+                watch['watching'] = action != 'disable'
+            else:
+                assert action in ('configure','check')
             s = rpc({'op':'state'})
-            return dict(rev=s['rev'],port=7897,status='ready',watching=True,healthy=True,
-                        system=True,envCount=5,autostart=True,linked=False,applied=False,
+            return dict(rev=s['rev'],port=7897,status='ready',**watch,healthy=watch['watching'],
+                        system=True,envCount=5,linked=False,applied=False,
                         rows=[dict(id=r['id'],processes=1,local=2,external=0,known=True)
                               for r in s['policy']['rules'] if r['app'] and r['action']=='proxy'])
         req=urllib.request.Request(f"http://127.0.0.1:{ep['port']}/rpc",data=json.dumps(obj).encode(),headers={'Authorization':'Bearer '+ep['token'],'Content-Type':'application/json'})
@@ -180,6 +193,12 @@ def test(home):
             button('筛选代理').click()
             expect(items).to_have_count(1)
             expect(items.first).to_contain_text('直连 / 代理')
+            # An existing login entry must not hide a stopped watcher's start button.
+            button('开启守护').click()
+            expect(button('重启守护')).to_be_enabled()
+            assert watch_actions == ['start'] and watch['autostart']
+            page.locator('.appProxy').scroll_into_view_if_needed()
+            shot('app-quick-watch')
             button('检测与配置').click()
             expect(page.locator('.appProxy')).to_contain_text('本机代理 2')
             expect(button('代理启动')).to_be_disabled()
@@ -202,6 +221,28 @@ def test(home):
             tab('安全保护')
             expect(button('更新服务')).to_be_visible()
             expect(button('关闭守护')).to_be_visible()
+            button('重启守护').click()
+            expect(button('重启守护')).to_be_enabled()
+            assert watch_actions == ['start', 'restart'] and watch['autostart']
+            watch['watching'] = False
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            expect(button('开启守护')).to_be_enabled()
+            expect(button('取消登录自启')).to_be_visible()
+            button('开启守护').click()
+            expect(button('关闭守护')).to_be_enabled()
+            assert watch['autostart']
+            button('关闭守护').click()
+            expect(button('开启登录自启')).to_be_enabled()
+            button('开启守护').click()
+            expect(button('重启守护')).to_be_enabled()
+            assert not watch['autostart']
+            button('开启登录自启').click()
+            page.get_by_role('dialog').get_by_role('button',name='确认开启',exact=True).click()
+            expect(button('重启守护')).to_be_enabled()
+            assert watch_actions == ['start','restart','start','disable','start','enable'] and watch['autostart']
+            page.locator('.proxyWatch').scroll_into_view_if_needed()
+            shot('proxy-watch')
+            print('One-click script start and restart preserve the login preference in both panels')
             print('Traffic filters and per-application diagnostics passed using local fixtures')
             tab('网站管理')
             for host in ['https://GitHub.com/repo?id=private','docs.github.com']:

@@ -3,7 +3,7 @@
 # and Configure never change WinINET, user/system variables or third-party services.
 [CmdletBinding()]
 param(
-    [ValidateSet('Status','Check','Configure','Enable','Disable','Watch','Launch','Menu','Export','Stop','Library')]
+    [ValidateSet('Status','Check','Configure','Start','Restart','Enable','Disable','Watch','Launch','Menu','Export','Stop','Library')]
     [string]$Mode = 'Status',
     [string]$Id,
     [long]$Revision = -1,
@@ -393,6 +393,15 @@ function Stop-WinarterWatch {
     }
     throw 'Watch is busy. Retry shortly.'
 }
+function Start-WinarterWatchProcess {
+    # A PowerShell 7 parent can hide Windows PowerShell's Get-FileHash.
+    # Pass only the system module directory to this 5.1 child.
+    $previous = $env:PSModulePath
+    try {
+        $env:PSModulePath = Join-Path ([IO.Path]::GetDirectoryName($psExe)) 'Modules'
+        Start-Process -FilePath $psExe -ArgumentList $watchArgs -WindowStyle Hidden -PassThru
+    } finally { $env:PSModulePath = $previous }
+}
 function Start-WinarterWatch {
     if ($PSCommandPath -ne $installed) { throw 'Unexpected monitor path' }
     $flag = Join-Path $directory 'watch.enabled'
@@ -406,38 +415,51 @@ function Start-WinarterWatch {
             try {
                 $check = Get-WinarterCheck
                 Save-WinarterProfile $check
-                Write-WinarterData $resultFile ($check.state | Select-Object rev,status,timestamp)
+                Write-WinarterData $resultFile @{rev=$check.state.rev;status=$check.state.status;timestamp=$check.state.timestamp;watchPid=$PID}
             } catch {
                 Write-WinarterData (Join-Path $directory 'profiles.json') @{rev=-1;rules=@();environment=@{}}
-                Write-WinarterData $resultFile @{status='unavailable';timestamp=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds();rev=-1}
+                Write-WinarterData $resultFile @{status='unavailable';timestamp=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds();rev=-1;watchPid=$PID}
             }
             for ($i=0; $i -lt 16 -and [IO.File]::Exists($flag); $i++) { Start-Sleep -Milliseconds 500 }
             if ([IO.File]::Exists($flag) -and (Get-FileHash -LiteralPath $installed).Hash -ne $digest) {
                 $lock.Dispose()
-                Start-Process -FilePath $psExe -ArgumentList $watchArgs -WindowStyle Hidden
+                Start-WinarterWatchProcess | Out-Null
                 return
             }
         }
     } finally { $lock.Dispose() }
 }
-function Enable-WinarterWatch {
-    $current = Get-WinarterStartup
-    if ($current -and $current -ne $watchCmd) { throw 'Unexpected startup entry. Left unchanged.' }
+function Enable-WinarterWatch([switch]$AtLogon, [switch]$Restart) {
+    if ($AtLogon) {
+        $current = Get-WinarterStartup
+        if ($current -and $current -ne $watchCmd) { throw 'Unexpected startup entry. Left unchanged.' }
+    }
+    if ($Restart) { Stop-WinarterWatch }
     if ($PSCommandPath -ne $installed) {
         if ((Test-WinarterWatch) -and (Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $PSCommandPath).Hash) { Stop-WinarterWatch }
         [IO.File]::Copy($PSCommandPath, $installed, $true)
     }
-    if (!(Test-Path -LiteralPath $watchKey)) { New-Item -Path $watchKey -Force | Out-Null }
-    New-ItemProperty -LiteralPath $watchKey -Name $watchName -PropertyType String -Value $watchCmd -Force | Out-Null
+    if ($AtLogon) {
+        if (!(Test-Path -LiteralPath $watchKey)) { New-Item -Path $watchKey -Force | Out-Null }
+        New-ItemProperty -LiteralPath $watchKey -Name $watchName -PropertyType String -Value $watchCmd -Force | Out-Null
+    }
     [IO.File]::WriteAllText((Join-Path $directory 'watch.enabled'), '1', $utf)
     if (!(Test-WinarterWatch)) {
-        $started = Start-Process -FilePath $psExe -ArgumentList $watchArgs -WindowStyle Hidden -PassThru
-        for ($i=0; $i -lt 100; $i++) {
-            if (Test-WinarterWatch) { return }
-            if ($started.HasExited) { break }
-            Start-Sleep -Milliseconds 100
-        }
-        throw 'Could not start application monitoring.'
+        # A stale heartbeat or another process holding the lock is not proof
+        # that the newly launched watcher completed its first check.
+        $statusPath = Join-Path $directory 'status.json'
+        if ([IO.File]::Exists($statusPath)) { [IO.File]::Delete($statusPath) }
+        $started = Start-WinarterWatchProcess
+        try {
+            for ($i=0; $i -lt 150; $i++) {
+                if ($started.HasExited) { break }
+                # Do not compete for watch.lock while the new process starts.
+                $heartbeat = Read-WinarterData $statusPath 4096
+                if ($heartbeat.watchPid -eq $started.Id -and (Test-WinarterWatch)) { return }
+                Start-Sleep -Milliseconds 100
+            }
+            throw 'Application monitor startup was not confirmed.'
+        } finally { $started.Dispose() }
     }
 }
 function Disable-WinarterWatch {
@@ -449,6 +471,21 @@ function Disable-WinarterWatch {
         $item = Join-Path $directory $name
         if ([IO.File]::Exists($item)) { [IO.File]::Delete($item) }
     }
+}
+function Invoke-WinarterWatchAction([string]$Action) {
+    # The watcher holds watch.lock for its lifetime. Hold a separate lock
+    # across stop + start so two windows cannot interleave their requests.
+    $gate = [IO.File]::Open((Join-Path $directory 'control.lock'),'OpenOrCreate','ReadWrite','None')
+    try {
+        switch ($Action) {
+            'Start' { Enable-WinarterWatch }
+            'Restart' { Enable-WinarterWatch -Restart }
+            'Enable' { Enable-WinarterWatch -AtLogon }
+            'Disable' { Disable-WinarterWatch }
+            'Stop' { Stop-WinarterWatch }
+            default { throw 'Unknown monitor command.' }
+        }
+    } finally { $gate.Dispose() }
 }
 function Start-WinarterApplication([string]$RuleId,[long]$Rev,[string]$ExpectedPath) {
     $check = Get-WinarterCheck -Interactive
@@ -514,7 +551,7 @@ if ($Mode -eq 'Library') { return }
 if ($Json) { [Console]::OutputEncoding = $utf }
 if ($Mode -notin 'Status','Check') { Initialize-WinarterDirectory }
 if ($Mode -eq 'Watch') { Start-WinarterWatch; return }
-if ($Mode -eq 'Stop') { Stop-WinarterWatch; return }
+if ($Mode -eq 'Stop') { Invoke-WinarterWatchAction $Mode; return }
 if ($Mode -eq 'Launch') {
     Start-WinarterApplication $Id $Revision $env:WINARTER_APP_CONFIRM
     if ($Json) { Write-Output '{"started":true}' }
@@ -531,19 +568,19 @@ if ($Mode -eq 'Menu') {
                 Write-Host ('将仅为本次启动及其子进程设置代理变量。部分程序会忽略这些变量。' + $target.app)
                 if ((Read-Host '确认启动请输入 Y') -eq 'Y') { Start-WinarterApplication $target.id $check.state.rev $target.app }
             } elseif ($choice -eq 'C') { Save-WinarterProfile $check }
-            elseif ($choice -eq 'E') { Enable-WinarterWatch }
-            elseif ($choice -eq 'D') { Disable-WinarterWatch }
+            elseif ($choice -eq 'E') { Invoke-WinarterWatchAction 'Enable' }
+            elseif ($choice -eq 'D') { Invoke-WinarterWatchAction 'Disable' }
             elseif ($choice -eq 'P') { Export-WinarterPF $check; Write-Host "已导出到 $directory\proxifyre-rule.json" }
         } catch { Write-Warning $_.Exception.Message }
     } while ($choice -ne 'Q')
     return
 }
 if ($Mode -eq 'Disable') {
-    Disable-WinarterWatch
+    Invoke-WinarterWatchAction $Mode
     if ($Json) { Write-Output '{"watching":false,"autostart":false}'; return }
 }
-if ($Mode -eq 'Enable') { Enable-WinarterWatch }
-$check = Get-WinarterCheck -Interactive:($Mode -in 'Configure','Export','Enable')
+if ($Mode -in 'Start','Restart','Enable') { Invoke-WinarterWatchAction $Mode }
+$check = Get-WinarterCheck -Interactive:($Mode -in 'Configure','Export','Start','Restart','Enable')
 if ($Mode -in 'Configure','Enable') { Save-WinarterProfile $check }
 if ($Mode -eq 'Export') { Export-WinarterPF $check }
 if ($Json) { $check.state | ConvertTo-Json -Depth 6 -Compress } else { Show-WinarterCheck $check }
