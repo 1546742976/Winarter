@@ -13,6 +13,7 @@ import {
   base,
   blank,
   normalizeSite,
+  proxyRetryMessage,
   type Policy,
   type Rule,
   type AppInfo,
@@ -51,6 +52,7 @@ function useController() {
   const [toast, tell] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
+    [retryingProxy, setRetryingProxy] = useState(false),
     [loadingApps, setLoadingApps] = useState(true);
   const writing = useRef(false),
     polling = useRef(0),
@@ -250,6 +252,19 @@ function useController() {
         ),
     );
   }
+  function retryProxy() {
+    return run(async () => {
+      setRetryingProxy(true);
+      try {
+        const next = await rpc<State>("retryProxy");
+        setState(next);
+        setError("");
+        tell(proxyRetryMessage(next));
+      } finally {
+        setRetryingProxy(false);
+      }
+    });
+  }
   function reconnect(r: Rule) {
     confirm(
       "立即重连？",
@@ -291,6 +306,8 @@ function useController() {
     upsert,
     remove,
     reconnect,
+    retryProxy,
+    retryingProxy,
   };
 }
 const Store = createContext<ReturnType<typeof useController> | null>(null);

@@ -8,9 +8,9 @@
 
 | 系统 | 命令 |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\Winarter-0.1.13-windows-x64.exe -Algorithm SHA256` |
-| macOS 终端 | `shasum -a 256 Winarter-0.1.13-macos-universal.dmg` |
-| Linux 终端 | `sha256sum Winarter-0.1.13-linux-x64.AppImage` |
+| Windows PowerShell | `Get-FileHash .\Winarter-0.1.14-windows-x64.exe -Algorithm SHA256` |
+| macOS 终端 | `shasum -a 256 Winarter-0.1.14-macos-universal.dmg` |
+| Linux 终端 | `sha256sum Winarter-0.1.14-linux-x64.AppImage` |
 
 校验值用于核对下载内容。如果系统安全策略禁止安装未签名或未公证的应用，请使用组织允许的安装方式。
 
@@ -29,6 +29,13 @@
 检测成功时可以看到内核模式和可选策略数量。点击「备份并接入」并确认后，Winarter 才会写入规则。若看到「已找到配置，等待内核连接」，请确认 Clash Verge Rev 内核正在运行，或在它重启后点击「重新检测」。Winarter 也会自动重试。
 
 Winarter 使用当前用户的默认数据目录，只修改当前订阅独享的扩展脚本，保留原有 `main` 逻辑。没有独立脚本、多个订阅共用脚本、使用全局脚本或检测到外部修改时，会停止写入。请在 Verge 中为该订阅准备独立的扩展脚本。便携版及自定义目录当前需要使用导出方式。
+
+## 代理恢复后仍被阻断
+
+1. 确认 Clash Verge Rev 正在运行并使用规则模式。在「网络概览 → 快捷控制」点击「代理阻断重连」。其他页面出现自动阻断提示时，也可以直接点提示里的按钮。
+2. Winarter 会启动已停止的自身后台，重新检查 Clash 和已接入的订阅。当前规则已经正常时不会断开连接。如果仍有自动阻断，会通过 Clash 的[节点延迟检测](https://wiki.metacubex.one/api/)复测相关节点，测试地址为 `https://www.gstatic.com/generate_204`。每次最多检测 8 个节点，超过时再次点击会轮换到下一批。不会向检测地址发送浏览记录。
+3. 可用的代理按原顺序恢复。数字统计因代理失效而阻断的规则，包含 Edge 自动分流，不包含手动阻断。若全部仍不可用，原有保护继续生效。点击「查看详情」检查策略组和备用节点。
+4. 恢复后刷新失败的网页，或让应用重试。这个按钮不会重放请求、批量断开连接、切换到直连或启动 Clash。需要切换某条已有连接时，可用规则详情中的「立即重连」。
 
 ## 规则和顺序
 

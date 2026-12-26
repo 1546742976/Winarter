@@ -43,6 +43,10 @@ async function addSite(site, direct) {
 }
 async function test() {
   await until(() => document.body.textContent.includes("本地编辑模式"));
+  const retry = await until(() => query('button[aria-label="代理阻断重连"]'));
+  retry.click();
+  await until(() => query('[role="status"]')?.textContent.includes("尚未接入 Clash"));
+  await until(() => !retry.disabled);
   await tab("应用管理");
   const apply = (name) =>
     query('.trafficFilters button[aria-label="筛选' + name + '"]').click();

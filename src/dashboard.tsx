@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   ChevronDown,
   Plus,
+  RotateCw,
   ShieldCheck,
   ArrowDown,
   ArrowUp,
@@ -18,6 +19,7 @@ import {
   fresh,
   label,
   observed,
+  proxyRetryLabel,
   size,
   type Connection,
 } from "./types";
@@ -111,7 +113,17 @@ function Dial({ i }: { i: number }) {
   );
 }
 export function Dashboard() {
-  const { state, navigate, edit, upsert, confirm } = useApp(),
+  const {
+      state,
+      navigate,
+      edit,
+      upsert,
+      confirm,
+      error,
+      busy,
+      retryingProxy,
+      retryProxy,
+    } = useApp(),
     p = state.policy;
   const counts: [number, string, Page][] = [
     [
@@ -177,6 +189,20 @@ export function Dashboard() {
             <span>默认代理</span>
             <small>{p.defaultProxy || "选择策略组"}</small>
             <ChevronDown size={15} />
+          </button>
+          <button
+            className="proxyRetry"
+            aria-label="代理阻断重连"
+            aria-busy={retryingProxy}
+            title="重新检测 Clash 和被自动阻断的代理，保留手动阻断与已有连接"
+            disabled={busy}
+            onClick={retryProxy}
+          >
+            <span>代理阻断重连</span>
+            <small>
+              {retryingProxy ? "检测中…" : proxyRetryLabel(state, error)}
+            </small>
+            <RotateCw size={16} aria-hidden />
           </button>
           <button onClick={() => navigate("安全保护")}>
             <span>断网保护</span>

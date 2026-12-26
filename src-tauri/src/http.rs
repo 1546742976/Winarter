@@ -182,12 +182,25 @@ impl Controller {
         #[cfg(windows)]
         if self.endpoint.starts_with(r"\\.\pipe\") {
             use std::os::windows::fs::OpenOptionsExt;
-            let c = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .security_qos_flags(0x10000)
-                .open(&self.endpoint)?;
-            return Ok(Box::new(c));
+            use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+            // Concurrent health probes may reach a pipe before Mihomo has
+            // accepted the previous client. Only retry opening that exact
+            // pipe, before any request bytes have been sent.
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).write(true).security_qos_flags(0x10000);
+            let start = std::time::Instant::now();
+            loop {
+                match options.open(&self.endpoint) {
+                    Ok(c) => return Ok(Box::new(c)),
+                    Err(e)
+                        if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
+                            && start.elapsed() < Duration::from_millis(250) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
         }
         #[cfg(unix)]
         if self.endpoint.starts_with('/') {

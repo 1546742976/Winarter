@@ -71,6 +71,11 @@ class Reply(BaseHTTPRequestHandler):
 
     def do_GET(self):
         s = self.server
+        if self.path.startswith("/proxies/ProxyA/delay?"):
+            s.probes += 1
+            # A successful request alone must not clear a blocked proxy.
+            self.out({"delay": 15})
+            return
         if self.path == "/configs" and getattr(s, "config_error", False):
             self.out({}, 503)
             return
@@ -121,6 +126,7 @@ class Sandbox:
         s.bytes = 0
         s.missing = False
         s.loads = 0
+        s.probes = 0
         s.after_rule = False
         s.disabled = False
         s.proxies = {
@@ -234,6 +240,31 @@ def demo(original="function main(c){return c;}"):
 
 
 with demo() as d:
+    d.server.proxies["ProxyA"]["alive"] = False
+    policy = [
+        rule("first", "first.test", "proxy"),
+        rule("other", "other.test", "proxy"),
+        rule("deny", "manual.test", "block"),
+        rule("direct", "keep.test"),
+    ]
+    blocked = d.seed(policy)
+    assert blocked["blockedProxyRules"] == 2
+    before = read(d.data / "state.json")
+    d.server.proxies["ProxyA"]["alive"] = True
+    retry = d.rpc("retryProxy")
+    assert d.server.probes == 1 and retry["blockedProxyRules"] == 2
+    assert read(d.data / "state.json") == before
+    d.server.proxies["ProxyA"]["history"] = [{"delay": 15}]
+    recovered = d.rpc("retryProxy")
+    assert d.server.probes == 1 and recovered["blockedProxyRules"] == 0
+    assert recovered["policy"] == blocked["policy"] and recovered["applied"]
+    assert "DOMAIN-SUFFIX,manual.test,REJECT" in d.server.rows
+    assert "DOMAIN-SUFFIX,keep.test,DIRECT" in d.server.rows
+    assert "DOMAIN-SUFFIX,first.test,ProxyA" in d.server.rows
+    assert "DOMAIN-SUFFIX,other.test,ProxyA" in d.server.rows
+    print("Proxy recovery requires confirmed health, deduplicates targets and retains explicit blocks")
+
+with demo() as d:
     s = d.seed([rule("a", "saved.test")], history=True)
     assert s["online"] and s["applied"]
     d.server.conns = [
@@ -331,8 +362,9 @@ with demo() as d:
     meta = read(d.verge / "profiles.yaml")
     save(d.verge / "profiles.yaml", dict(meta, current="p2"))
     d.server.proxies["ProxyA"]["alive"] = False
-    switched = d.rpc("refresh")
+    switched = d.rpc("retryProxy")
     assert not switched["applied"]
+    assert switched["blockedProxyRules"] is None and d.server.probes == 0
     assert d.rpc("save", expect_error=True, rev=s["rev"], policy=bad)
     assert read(d.data / "state.json") == db
     save(d.verge / "profiles.yaml", meta)

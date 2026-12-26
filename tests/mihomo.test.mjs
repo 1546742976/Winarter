@@ -145,20 +145,28 @@ test(
       if (head.length) reply();
       else socket.once("data", reply);
     });
+    const healthChecks = [];
     const stopped = new Set(),
       alternatives = [];
     for (const name of ["Preferred", "Backup", "Fallback"]) {
-      const client = createServer((req, res) =>
-        stopped.has(name) ? req.socket.destroy() : res.end(name),
-      );
-      client.on("connect", (_, socket, head) => {
+      const client = createServer((req, res) => {
+        const retry = req.url.endsWith("/generate_204");
+        if (retry) healthChecks.push(name);
+        if (stopped.has(name)) return req.socket.destroy();
+        if (retry) res.writeHead(204).end();
+        else res.end(name);
+      });
+      client.on("connect", (req, socket, head) => {
         socket.on("error", () => {});
+        const retry = req.url === "127.0.0.1:80";
+        if (retry) healthChecks.push(name);
         if (stopped.has(name)) return socket.destroy();
         socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
         const reply = () =>
           setTimeout(
             () =>
               socket.end(
+                retry ? "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n" :
                 "HTTP/1.1 200 OK\r\nContent-Length: " +
                   name.length +
                   "\r\nConnection: close\r\n\r\n" +
@@ -501,6 +509,10 @@ test(
         assert.equal(state.transport, servicePipe ? "servicePipe" : "http");
         assert.ok(state.targets.includes("Route"));
         assert.equal(state.linked, false);
+        const unlinked = await rpc("retryProxy");
+        assert.equal(unlinked.linked, false);
+        assert.equal(unlinked.blockedProxyRules, null);
+        assert.equal(unlinked.rev, state.rev);
         assert.equal(state.recoveryPending, false);
         assert.equal(readFileSync(script, "utf8"), original);
         assert.equal(JSON.parse(readFileSync(pending, "utf8")), null);
@@ -867,6 +879,7 @@ test(
               backup: "Backup",
             },
             rule("b", "", "other.test", "direct"),
+            rule("manual-deny", "", "manual.test", "block"),
           ],
         };
         state = await rpc("save", { rev: state.rev, policy: failurePolicy });
@@ -914,6 +927,39 @@ test(
         await health("Preferred", false, "Backup");
         await health("Backup", false, "Fallback");
         await health("Fallback", false, "REJECT");
+        assert.equal(state.blockedProxyRules, 1);
+        const denied = state;
+        const preserved = await hold("other.test");
+        try {
+          for (let i = 0; i < 3; i++) {
+            healthChecks.length = 0;
+            state = await rpc("retryProxy", { url: "https://ignored.invalid", target: "DIRECT" });
+            assert.deepEqual(healthChecks.sort(), ["Backup", "Fallback", "Preferred"]);
+            assert.equal(state.rev, denied.rev);
+            assert.equal(state.blockedProxyRules, 1);
+            assert.deepEqual(state.policy, denied.policy);
+          }
+          await assert.rejects(check("fail.test", "DIRECT"), /socket hang up|ECONNRESET|timeout|REJECT/);
+          await check("other.test", "DIRECT");
+          stopped.delete("Backup");
+          state = await rpc("retryProxy");
+          assert.equal(state.blockedProxyRules, 0, JSON.stringify(state.warnings));
+          assert.ok(state.applied && state.online);
+          assert.deepEqual(state.policy, denied.policy);
+          assert.equal(state.warnings.length, 1);
+          await check("fail.test", "Backup");
+          assert.ok(JSON.parse(readFileSync(join(dataDir, "state.json"), "utf8"))
+            .lines.includes("DOMAIN-SUFFIX,manual.test,REJECT"));
+          const restored = state.rev;
+          healthChecks.length = 0;
+          state = await rpc("retryProxy");
+          assert.equal(state.rev, restored);
+          assert.deepEqual(healthChecks, []);
+          assert.equal(preserved.destroyed, false);
+          t.diagnostic("Proxy retry kept failed rules blocked, restored a backup and preserved an active direct stream");
+        } finally {
+          preserved.destroy();
+        }
         await health("Preferred", true, "Preferred");
         if (process.env.WINARTER_BROWSER_TEST) {
           await rpc("save", {
@@ -1037,8 +1083,10 @@ test(
             port, fields: { lan: 3, vars: 31 }, suspended: true,
           }));
         }
-        state = await rpc("refresh");
+        state = await rpc("retryProxy");
         assert.equal(state.online, false);
+        assert.equal(state.blockedProxyRules, null);
+        assert.equal(readFileSync(script, "utf8"), managed);
         // Accept and read requests but never reply, as a frozen core would do.
         // A timeout must leave the worker available for protection and recovery.
         const sockets = new Set();

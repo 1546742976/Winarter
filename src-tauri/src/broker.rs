@@ -139,6 +139,9 @@ pub fn call(req: &Value) -> Result<Value> {
     if req["op"] == "apps" {
         return Ok(json!(discovery::discover()));
     }
+    if req["op"] == "retryProxy" && !worker_running()? {
+        start()?;
+    }
     send(req)
 }
 fn stop_and_confirm(
@@ -354,6 +357,9 @@ pub fn serve() -> Result<()> {
             }
             if data["op"] == "ping" {
                 return Ok(json!(true));
+            }
+            if data["op"] == "retryProxy" {
+                return Engine::retry_proxy(&engine);
             }
             if data["op"] == "proxyState" && data["monitor"] == true {
                 return match engine.try_lock() {

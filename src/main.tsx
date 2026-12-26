@@ -22,7 +22,7 @@ import { Dashboard } from "./dashboard";
 import { Manage, RuleList, Editor } from "./manage";
 import { Monitor, Options } from "./settings";
 import { Games } from "./games";
-import { frame, rpc } from "./api";
+import { frame } from "./api";
 import { base } from "./types";
 import { siteName, siteResults } from "./sites";
 import "./style.css";
@@ -105,7 +105,8 @@ function App() {
     error,
     busy,
     refresh,
-    say,
+    retryProxy,
+    retryingProxy,
   } = useApp();
   const search = useRef<HTMLInputElement>(null),
     main = useRef<HTMLElement>(null);
@@ -311,15 +312,8 @@ function App() {
             <div className="note">
               <TriangleAlert size={17} />
               后台连接失败 · {error}
-              <button
-                className="push"
-                onClick={() =>
-                  rpc("restartWorker")
-                    .then(() => refresh())
-                    .catch(say)
-                }
-              >
-                重新连接
+              <button className="push" disabled={busy} onClick={retryProxy}>
+                {retryingProxy ? "重连中…" : "重新连接"}
               </button>
             </div>
           ) : !state.linked && page !== "设置" ? (
@@ -370,10 +364,33 @@ function App() {
               Clash 开启进程匹配。
             </div>
           )}
-          {state.warnings.length > 0 && page !== "规则管理" && (
-            <button className="note wide" onClick={() => navigate("规则管理")}>
-              {state.warnings[0]} · 查看详情
-            </button>
+          {!error &&
+          state.applied &&
+          !!state.blockedProxyRules &&
+          page !== "网络概览" ? (
+            <div className="note">
+              <TriangleAlert size={17} />
+              {state.blockedProxyRules} 条代理规则因没有可用节点而自动阻断
+              <button className="push" disabled={busy} onClick={retryProxy}>
+                {retryingProxy ? "检测中…" : "代理阻断重连"}
+              </button>
+              {page !== "规则管理" && (
+                <button className="link" onClick={() => navigate("规则管理")}>
+                  查看详情
+                </button>
+              )}
+            </div>
+          ) : (
+            !error &&
+            state.warnings.length > 0 &&
+            page !== "规则管理" && (
+              <button
+                className="note wide"
+                onClick={() => navigate("规则管理")}
+              >
+                {state.warnings[0]} · 查看详情
+              </button>
+            )
           )}
           {content}
         </div>

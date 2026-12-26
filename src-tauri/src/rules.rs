@@ -219,6 +219,15 @@ impl Rule {
     }
 }
 impl Policy {
+    /// Same preference order for rule compilation and manual outage recovery.
+    pub(crate) fn proxy_candidates<'a>(&'a self, rule: &'a Rule) -> [&'a str; 3] {
+        let preferred = if rule.action == Action::Named {
+            &rule.target
+        } else {
+            &self.default_proxy
+        };
+        [preferred, &rule.backup, &self.default_proxy]
+    }
     pub(crate) fn validate_link(&self) -> Result<()> {
         ensure!(
             !self.default_proxy.is_empty()
@@ -389,17 +398,13 @@ impl Policy {
                 Action::Follow => "PASS",
                 Action::Block => "REJECT",
                 Action::Named | Action::Proxy => {
-                    let preferred = if r.action == Action::Named {
-                        &r.target
-                    } else {
-                        &self.default_proxy
-                    };
+                    let candidates = self.proxy_candidates(r);
+                    let preferred = candidates[0];
                     if preferred.is_empty() && available.is_none() {
                         bail!("请先设置默认代理策略组")
                     }
-                    let candidate = [preferred, &r.backup, &self.default_proxy]
+                    let candidate = candidates
                         .into_iter()
-                        .map(String::as_str)
                         .find(|s| proxy_name(s) && available.is_none_or(|a| a.contains(*s)))
                         .unwrap_or(last);
                     if candidate != preferred && r.automatic {

@@ -66,6 +66,45 @@ function appControls(view, store) {
   }
   return [...controls(root)];
 }
+test("proxy recovery uses the dashboard action and never calls the connection closer", () => {
+  let retries = 0;
+  const live = {
+    ...model.blank,
+    linked: true,
+    online: true,
+    mode: "rule",
+    applied: true,
+    blockedProxyRules: 80,
+  };
+  const button = (busy) =>
+    appControls("dashboard", {
+      state: live,
+      error: "",
+      busy,
+      retryingProxy: busy,
+      retryProxy: () => retries++,
+      reconnect: () => assert.fail("must not close existing connections"),
+    }).find((x) => x["aria-label"] === "代理阻断重连");
+  assert.equal(button(false).disabled, false);
+  button(false).onClick();
+  assert.equal(retries, 1);
+  assert.ok(button(true).disabled && button(true)["aria-busy"]);
+  assert.equal(model.proxyRetryLabel(live, ""), "80 条阻断");
+  assert.equal(model.proxyRetryLabel(live, "timeout"), "后台离线");
+  assert.match(model.proxyRetryMessage(live), /仍有 80 条/);
+  for (const [fields, text] of [
+    [{ linked: false }, /尚未接入/],
+    [{ online: false }, /未连上/],
+    [{ mode: "global" }, /规则模式/],
+    [{ applied: false }, /尚未确认/],
+    [{ recoveryPending: true }, /尚未完成/],
+    [{ fault: "同步暂停" }, /同步暂停/],
+    [{ blockedProxyRules: null }, /尚未确认/],
+    [{ blockedProxyRules: 0, warnings: ["备用"] }, /备用策略/],
+    [{ blockedProxyRules: 0 }, /无自动阻断/],
+  ])
+    assert.match(model.proxyRetryMessage({ ...live, ...fields }), text);
+});
 test("management and dashboard callbacks only edit or cancel the selected installation", () => {
   const apps = ["C:/Old/Player.exe", "D:/New/Player.exe"].map((path) => ({
     path,

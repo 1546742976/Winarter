@@ -476,7 +476,7 @@ main {
   border-left: 1px solid var(--line);
   padding-left: 30px;
   display: grid;
-  grid-template-rows: 38px repeat(3, 1fr) 50px;
+  grid-template-rows: 38px repeat(4, 1fr) 50px;
   gap: 14px;
   min-height: 360px;
 }
@@ -498,6 +498,9 @@ main {
   border-color: #464646;
 }
 .quick span {
+  flex: none;
+}
+.quick .proxyRetry svg {
   flex: none;
 }
 .quick small {
@@ -1560,7 +1563,7 @@ label select {
   }
   .quick {
     min-height: 284px;
-    grid-template-rows: 32px repeat(3, 1fr) 44px;
+    grid-template-rows: 32px repeat(4, 1fr) 44px;
     gap: 8px;
   }
   .quick button {

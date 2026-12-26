@@ -15,6 +15,7 @@ use std::{
 };
 use uuid::Uuid;
 mod edge_view;
+mod proxy_retry;
 
 struct TabSnapshot {
     received: Instant,
@@ -82,6 +83,7 @@ pub struct Engine {
     names: Vec<String>,
     available: HashSet<String>,
     failed: HashSet<String>,
+    probe_cursor: usize,
     synced_runtime: Option<std::time::SystemTime>,
     alerts: Vec<String>,
     conns: Vec<Value>,
@@ -574,6 +576,12 @@ impl Engine {
             }
         }
     }
+    fn refresh(&mut self) {
+        self.refresh_needed = true;
+        self.retry = ReloadBudget::default();
+        self.recovery_retry = ReloadBudget::default();
+        self.tick();
+    }
     pub fn tick(&mut self) {
         if self.desktop.is_some_and(|t| t.elapsed().as_secs() > 12)
             && crate::broker::single("desktop.lock").is_ok()
@@ -720,6 +728,7 @@ impl Engine {
             "transport":self.api.as_ref().filter(|_| self.online).map(Controller::transport).unwrap_or_default(),
             "targets":self.names, "suggestion":suggestion, "processOff":self.process_off,
             "warnings":self.alerts, "fault":self.fault, "guard":self.guard,
+            "blockedProxyRules": self.applied.then(|| self.blocked_proxy_rules().count()),
             "speed":self.speed, "totals":self.totals,
             "accelerators":self.accelerators, "gameRoutes":if self.applied {self.routes.active.as_slice()}else{&[]},
             "gameError":self.routes.error,
@@ -800,12 +809,7 @@ impl Engine {
                 games::request_rescan();
                 return Ok(json!(true));
             }
-            "refresh" => {
-                self.refresh_needed = true;
-                self.retry = ReloadBudget::default();
-                self.recovery_retry = ReloadBudget::default();
-                self.tick()
-            }
+            "refresh" => self.refresh(),
             "clearHistory" => {
                 storage::save("history.json", &Vec::<String>::new())?;
                 self.history_fault = false;

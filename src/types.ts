@@ -113,6 +113,7 @@ export type State = {
   rev: number;
   linked: boolean;
   pendingSync?: boolean;
+  recoveryPending?: boolean;
   directStatus?: string;
   bypassPort?: number;
   bypassStatus?: string;
@@ -127,6 +128,7 @@ export type State = {
   targets: string[];
   suggestion: string;
   processOff: boolean;
+  blockedProxyRules?: number | null;
   warnings: string[];
   fault: string;
   guard: string;
@@ -193,6 +195,26 @@ export const hostMatch = (r: Rule, h: string) =>
   !r.domain || h === r.domain || (!r.exact && h.endsWith("." + r.domain));
 export const matches = (r: Rule, c: Connection, platform?: string) =>
   !r.disabled && appMatch(r.app, c.app, platform) && hostMatch(r, c.host);
+export function proxyRetryLabel(s: State, error: string) {
+  if (error) return "后台离线";
+  if (!s.linked) return "未接入";
+  if (!s.online) return "Clash 离线";
+  if (!s.applied || s.blockedProxyRules == null) return "待确认";
+  return s.blockedProxyRules ? `${s.blockedProxyRules} 条阻断` : "无自动阻断";
+}
+export function proxyRetryMessage(s: State) {
+  if (!s.linked) return "尚未接入 Clash，请先在设置中接入";
+  if (s.recoveryPending) return s.fault || "上次同步尚未完成，请检查 Clash";
+  if (!s.online) return "未连上 Clash，请检查 Clash Verge 是否正在运行";
+  if (s.fault) return s.fault;
+  if (s.mode.toLowerCase() !== "rule") return "请将 Clash 切换到规则模式后重试";
+  if (!s.applied || s.blockedProxyRules == null)
+    return "尚未确认规则已加载，请检查 Clash";
+  if (s.blockedProxyRules)
+    return `仍有 ${s.blockedProxyRules} 条代理规则被阻断，请检查节点或备用策略`;
+  if (s.warnings.length) return "当前无自动阻断，部分代理仍在使用备用策略";
+  return "代理规则已加载，无自动阻断。可重试刚才失败的请求";
+}
 export function fresh(domain = "", app = ""): Rule {
   return {
     id: crypto.randomUUID(),
