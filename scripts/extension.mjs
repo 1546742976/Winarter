@@ -6,7 +6,11 @@ for (const browser of ["chromium", "firefox", "safari"]) {
   const dest = "src-tauri/extensions/" + browser;
   mkdirSync(dest, { recursive: true });
   await build({
-    entryPoints: ["extension/popup.tsx", "extension/background.ts"],
+    entryPoints: [
+      "extension/popup.tsx",
+      "extension/background.ts",
+      ...(browser === "chromium" ? ["extension/edgeBootstrap.ts"] : []),
+    ],
     bundle: true,
     outdir: dest,
     format: "iife",
@@ -17,6 +21,8 @@ for (const browser of ["chromium", "firefox", "safari"]) {
   });
   for (const name of ["popup.html", "popup.css"])
     copyFileSync("extension/" + name, dest + "/" + name);
+  if (browser === "chromium")
+    copyFileSync("extension/edge-update.html", dest + "/edge-update.html");
   // The desktop bundles these resources too. Include the license with each
   // extension in case a user copies only that browser's folder.
   writeFileSync(

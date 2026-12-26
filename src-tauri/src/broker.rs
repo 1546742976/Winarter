@@ -391,6 +391,12 @@ pub fn native() -> Result<()> {
     let mut output = std::io::stdout().lock();
     let mut last_open = None::<Instant>;
     let browser_path = discovery::native_browser_path();
+    #[cfg(windows)]
+    let mut legacy_edge = (std::env::args().nth(1).as_deref() == Some(crate::platform::CHROME)
+        && browser_path
+            .as_deref()
+            .is_some_and(crate::rules::edge::is_edge))
+    .then(Instant::now);
     loop {
         let mut length = [0; 4];
         if input.read_exact(&mut length).is_err() {
@@ -429,6 +435,12 @@ pub fn native() -> Result<()> {
         output.write_all(&(msg.len() as u32).to_le_bytes())?;
         output.write_all(&msg)?;
         output.flush()?;
+        #[cfg(windows)]
+        if legacy_edge.is_some_and(|t| crate::edge_sync::legacy_needed(&data, &reply, t.elapsed()))
+        {
+            legacy_edge = None;
+            let _ = crate::edge_sync::sync(false);
+        }
         if reply["exit"] == true {
             break;
         }

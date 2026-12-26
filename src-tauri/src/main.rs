@@ -99,6 +99,16 @@ fn main() -> anyhow::Result<()> {
         }
         Some("--worker") => return broker::serve(),
         #[cfg(windows)]
+        Some("--sync-edge") => {
+            println!("{}", winarter::edge_sync::sync(false)?);
+            return Ok(());
+        }
+        #[cfg(windows)]
+        Some("--edge-status") => {
+            println!("{}", winarter::edge_sync::status()?);
+            return Ok(());
+        }
+        #[cfg(windows)]
         Some("--guard") => return winarter::guard::dispatch(),
         #[cfg(windows)]
         Some("--sync-guard") => return winarter::guard::sync(None),

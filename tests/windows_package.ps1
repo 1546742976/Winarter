@@ -40,7 +40,12 @@ function Assert-SharedPreflight {
         !$hooks.Contains('!insertmacro WinarterStop "$INSTDIR\winarter.exe" "--prepare-upgrade" winarter_upgrade')) {
         throw 'An unsuccessful preflight must cancel interactive, silent and update installations'
     }
-    Write-Host 'Static NSIS checks passed: shared interactive and silent preflight, failure abort and protected update uninstall.'
+    $post = [regex]::Match($hooks, '(?ms)^!macro NSIS_HOOK_POSTINSTALL\n(.*?)^!macroend$').Groups[1].Value
+    if ($post -notmatch '(?m)^nsExec::ExecToStack /TIMEOUT=30000 ."\$INSTDIR\\winarter\.exe" --sync-edge.$' -or
+        [regex]::Matches($hooks, '--sync-edge').Count -ne 1) {
+        throw 'Installed Edge extension must sync only after all resources are in place'
+    }
+    Write-Host 'Static NSIS checks passed: shared preflight, failure abort, protected uninstall and Edge update hook.'
 }
 Assert-SharedPreflight
 if ($CheckPreflightOnly) { return }
@@ -249,6 +254,13 @@ function Wait-TestWorker([Diagnostics.Process]$Process) {
 if (Test-Path -LiteralPath $mcp) { throw 'Clean MCP data directory required' }
 Invoke-TestInstaller $installer.FullName @('/S', "/D=$folder")
 if (Test-Path -LiteralPath $mcp) { throw 'MCP was preinstalled' }
+foreach ($asset in 'manifest.json','background.js','edge-update.html','edgeBootstrap.js','popup.js') {
+    $relative = "extensions\chromium\$asset"
+    $built = Get-FileHash -LiteralPath (Join-Path 'src-tauri' $relative)
+    $installed = Get-FileHash -LiteralPath (Join-Path $folder $relative)
+    if ($built.Hash -ne $installed.Hash) { throw "Stale Edge asset in installer: $asset" }
+}
+Invoke-TestInstaller $source @('--sync-edge')
 Invoke-TestInstaller $source @('--install-mcp')
 Test-McpImage (Get-FileHash -LiteralPath $source).Hash
 Invoke-TestInstaller $source @('--remove-mcp')

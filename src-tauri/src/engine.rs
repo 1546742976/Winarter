@@ -21,6 +21,8 @@ struct TabSnapshot {
     hosts: Vec<String>,
     granted: bool,
     app: String,
+    runtime_version: Option<String>,
+    worker_version: Option<String>,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -919,6 +921,7 @@ impl Engine {
                 return Ok(json!(true));
             }
             "extension" => return self.extension(&req),
+            "edgeStatus" => return Ok(self.edge_status()),
             _ => bail!("未知操作"),
         }
         Ok(self.view())
@@ -968,6 +971,8 @@ impl Engine {
         let site = domain(req["domain"].as_str().unwrap_or_default())?;
         match kind {
             "sync" => {
+                let target = (cfg!(windows) && name == "edge" && browser_path.is_some())
+                    .then_some(env!("CARGO_PKG_VERSION"));
                 if let Some(t) = req["tabs"].as_array() {
                     let mut hosts: Vec<_> = t
                         .iter()
@@ -986,6 +991,8 @@ impl Engine {
                             hosts,
                             granted,
                             app: app.to_owned(),
+                            runtime_version: edge_view::version(&req["runtimeVersion"]),
+                            worker_version: edge_view::version(&req["workerVersion"]),
                         },
                     );
                 }
@@ -995,8 +1002,10 @@ impl Engine {
                 } else {
                     vec![]
                 };
-                return Ok(json!({"protect":protect,"rules":rules,"exit":self.exiting,
-                    "requestId": req["requestId"].as_u64()}));
+                return Ok(
+                    json!({"protect":protect,"rules":rules,"exit":self.exiting,"edgeTarget":target,
+                    "requestId": req["requestId"].as_u64()}),
+                );
             }
             "get" => {}
             "set" | "remove" => {
@@ -1285,6 +1294,63 @@ mod tests {
                 ])
             );
         }
+    }
+    #[test]
+    fn extension_upgrade_targets_only_real_edge_and_waits_for_a_fresh_heartbeat() {
+        let mut e = Engine::default();
+        let version = env!("CARGO_PKG_VERSION");
+        let path = std::env::temp_dir().join(edge::EXE);
+        let mut sample = json!({"op":"extension","kind":"sync","browser":"edge:main","tabsAccess":false,
+            "tabs":[],"workerVersion":"0.1.12","runtimeVersion":"0.1.12"});
+        assert!(e.handle(sample.clone()).unwrap()["edgeTarget"].is_null());
+        sample["browserPath"] = json!(path);
+        let reply = e.handle(sample.clone()).unwrap();
+        if cfg!(windows) {
+            assert_eq!(reply["edgeTarget"], version);
+        } else {
+            assert!(reply["edgeTarget"].is_null());
+        }
+        let status = |e: &mut Engine| e.handle(json!({"op":"edgeStatus"})).unwrap();
+        assert_eq!(status(&mut e)["verified"], false);
+        sample["runtimeVersion"] = json!(version);
+        sample["workerVersion"] = json!(version);
+        e.handle(sample.clone()).unwrap();
+        assert_eq!(status(&mut e)["verified"], true);
+        sample["browser"] = json!("chrome:other");
+        assert!(e.handle(sample).unwrap()["edgeTarget"].is_null());
+        e.tabs.get_mut("edge:main").unwrap().received -= Duration::from_secs(16);
+        let archived = status(&mut e);
+        assert_eq!(archived["verified"], false);
+        assert_eq!(archived["profiles"], 0);
+        assert!(archived.get("sites").is_none() && e.desktop.is_none());
+    }
+    #[test]
+    fn edge_only_confirms_matching_live_versions_for_every_connected_profile() {
+        let mut e = Engine::default();
+        let version = env!("CARGO_PKG_VERSION");
+        let sync = |id: &str, manifest: &str, worker: &str| {
+            json!({"op":"extension", "browser":id, "kind":"sync","tabsAccess":false,
+                "browserPath":std::env::temp_dir().join(edge::EXE), "tabs":[],
+                "runtimeVersion":manifest, "workerVersion":worker})
+        };
+        let status =
+            |e: &mut Engine| e.handle(json!({"op":"state"})).unwrap()["edge"]["update"].clone();
+        assert_eq!(status(&mut e)["verified"], false);
+        e.handle(sync("edge:a", version, "0.1.10")).unwrap();
+        assert_eq!(status(&mut e)["verified"], false);
+        e.handle(sync("edge:a", version, version)).unwrap();
+        assert_eq!(status(&mut e)["verified"], true);
+        e.handle(sync("chrome:c", "", "")).unwrap();
+        assert_eq!(status(&mut e)["verified"], true);
+        e.handle(sync("edge:b", "untrusted value", "")).unwrap();
+        let mixed = status(&mut e);
+        assert_eq!(mixed["verified"], false);
+        assert_eq!(mixed["confirmed"], 1);
+        assert!(!mixed.to_string().contains("untrusted"));
+        e.handle(sync("edge:b", version, version)).unwrap();
+        assert_eq!(status(&mut e)["confirmed"], 2);
+        assert_eq!(status(&mut e)["verified"], true);
+        assert_eq!(status(&mut e)["expected"], version);
     }
     #[test]
     fn edge_auto_scans_only_edge_tabs_and_real_edge_network_hosts() {

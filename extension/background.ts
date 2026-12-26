@@ -1,8 +1,11 @@
 import { normalizeSite } from "../src/types";
 import { web, safari } from "./api";
+import { version as workerVersion } from "../package.json";
+import { syncEdge } from "./edgeUpdate";
 type Site = { domain: string; block: boolean; exact: boolean };
 type Snapshot = {
   requestId?: number;
+  edgeTarget?: string;
   protect: boolean;
   rules: Site[];
   error?: string;
@@ -174,6 +177,8 @@ async function applySnapshot(msg: Snapshot) {
   } catch {
     await status("×", "网站保护未生效，请检查扩展权限");
   }
+  if (msg.edgeTarget && !msg.exit && !msg.protect && !safari)
+    await syncEdge(msg.edgeTarget, workerVersion);
 }
 async function sync() {
   if (pending || waitingToReconnect) {
@@ -193,6 +198,8 @@ async function sync() {
       kind: "sync",
       requestId,
       browser,
+      runtimeVersion: web.runtime.getManifest().version,
+      workerVersion,
       ...(await snapshot()),
     };
     // Permission can be revoked while tabs.query is in flight.

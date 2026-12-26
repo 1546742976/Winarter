@@ -4,6 +4,8 @@ pub mod broker;
 #[cfg(windows)]
 mod direct;
 pub mod discovery;
+#[cfg(windows)]
+pub mod edge_sync;
 pub mod engine;
 pub mod games;
 #[cfg(windows)]

@@ -34,6 +34,10 @@ npm run tauri -- dev
 
 ## Edge 自动分流
 
+Windows 安装完成后执行 `--sync-edge`。仅对当前用户的标准 Edge、活跃配置和安装目录内已启用的旧扩展发起一次兼容重载。已支持更新协议的扩展通过本机通信获取目标版本，确认自身文件已就绪再调用 `runtime.reload()`，同一版本自动触发一次。桌面端通过 `winarter.exe --edge-status` 查看不含网址的实时结果。只有 15 秒内来自已识别 Edge 的运行清单和后台构建版本都匹配时才计入通过数。
+
+运行 `npm run build` 后可在安装了 Edge 的 Windows 上运行 `python tests/edge_upgrade.py`。测试仅使用临时用户目录和回环消息替身，分别覆盖旧版兼容重载和后续自动重载，检查原进程、标签页 ID、网页加载次数与权限。默认用当前构建模拟版本差异。将环境变量 `WINARTER_EDGE_012` 指向 0.1.12 正式 Windows 包解出的 `extensions\chromium` 可复测原版后台脚本。安装包文件另由 `tests/windows_package.ps1` 对照构建产物。
+
 `Policy::routes()` 将保存的规则和 `rules/edge.rs` 的静态名单合并，供匹配测试、Clash 订阅脚本、独立直连、游戏端口、扩展保护和 MCP 一起使用。仅自动排序时延后 Edge 应用级直连。对未知域名，子规则用 `PROCESS-NAME` 与 `DOMAIN-REGEX` 组合后返回 `PASS`，让原订阅继续匹配。可对照 [Mihomo 路由规则](https://wiki.metacubex.one/config/rules/) 和 `tests/mihomo.test.mjs` 的回环请求。内置判断不占用户规则序号。
 
 `engine/edge_view.rs` 按进程路径与域名合并联网信息，独立统计已授权 Edge 扩展的临时域名集合。原生通信程序从启动它的浏览器进程获取路径并核对浏览器名称。无法确认时只用全局和进程名规则，不能根据某个同名应用的活动连接猜测路径。标签页快照随导航、关闭、撤权与心跳更新，过期后移除。桌面回归使用隔离数据，覆盖子域名、筛选、单独覆盖和撤销。网络出口只取自当前连接。

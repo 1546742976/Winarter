@@ -320,6 +320,10 @@ pub fn desktop(req: Value, resource: PathBuf) -> Result<Value> {
         "mcpInstall" => mcp_install::run(Action::Install),
         "mcpRemove" => mcp_install::run(Action::Remove),
         "mcpCheck" => mcp_install::run(Action::Check),
+        #[cfg(windows)]
+        "edgeSync" => crate::edge_sync::sync(true),
+        #[cfg(windows)]
+        "edgeStatus" => crate::edge_sync::status(),
         "options" => Ok(
             json!({"autostart":autostart(None)?,"verge":storage::verge()?.join("profiles.yaml").is_file(),"platform":std::env::consts::OS, "guardVersion":crate::guard::version()}),
         ),

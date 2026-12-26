@@ -8,9 +8,9 @@
 
 | 系统 | 命令 |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\Winarter-0.1.12-windows-x64.exe -Algorithm SHA256` |
-| macOS 终端 | `shasum -a 256 Winarter-0.1.12-macos-universal.dmg` |
-| Linux 终端 | `sha256sum Winarter-0.1.12-linux-x64.AppImage` |
+| Windows PowerShell | `Get-FileHash .\Winarter-0.1.13-windows-x64.exe -Algorithm SHA256` |
+| macOS 终端 | `shasum -a 256 Winarter-0.1.13-macos-universal.dmg` |
+| Linux 终端 | `sha256sum Winarter-0.1.13-linux-x64.AppImage` |
 
 校验值用于核对下载内容。如果系统安全策略禁止安装未签名或未公证的应用，请使用组织允许的安装方式。
 
@@ -221,6 +221,14 @@ Windows 安装包会同步更新已安装的保护服务，首次安装服务仍
 4. 「共享普通标签页域名给桌面端」为自愿开启。授权后，在桌面「网站管理 → 打开的标签页」勾选需要的网站，批量设为代理或直连。已单独设置的网站会跳过。取消授权后停止共享。
 
 有多套同名浏览器时，扩展可选择「当前安装目录」或「全部同名浏览器」。没有确认路径时只使用全局和进程名规则，路径例外在桌面端核对。通信长时间无响应时扩展会重新连接。
+
+#### Edge 扩展自动更新
+
+Windows 上，首次从 Winarter 安装目录加载 `extensions\chromium` 并注册本机通信后，继续在原目录安装新版即可。更新不会重启 Edge、刷新或关闭已有网页，也不需要为版本检查授权读取标签页。
+
+- 升级 0.1.12 及更早的扩展时，正在运行的 Edge 可能短暂显示一个 Winarter 更新窗口。完成后它会自行关闭。后续升级通过扩展与 Winarter 的本机通信完成。网站保护生效时，后台会等保护解除再重载。
+- 在「设置 → 浏览器扩展 → Edge 扩展自动更新」查看运行版本和后台脚本版本。两者都与桌面端一致才显示「已核验」，分母为最近连接的 Edge 配置数。关闭 Edge 时不会主动打开它，下次连接后再检查。
+- 一直显示「等待」或「待核验」时，检查扩展已启用、本机通信已注册，再点「同步并核验」。若原先加载的是下载目录等位置的副本，请重新选择安装目录里的 `chromium`。Winarter 不会改写外部副本，也不会替你启用已停用的扩展。
 
 扩展使用[浏览器提供的本机通信](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)。浏览器管理策略、扩展 ID 变化、原生主机注册路径和不同浏览器版本都可能影响可用性。AppImage 更换位置后请重新注册通信。
 

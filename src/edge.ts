@@ -6,9 +6,43 @@ import {
   fresh,
   type Connection,
   type EdgeSite,
+  type EdgeUpdate,
   type State,
   type Rule,
 } from "./types";
+
+export function edgeConfirmed(status: EdgeUpdate | undefined, target: string) {
+  return (
+    !!status &&
+    status.expected === target &&
+    status.verified &&
+    status.profiles > 0 &&
+    status.confirmed === status.profiles &&
+    [status.versions, status.workers].every(
+      (v) => v.length === 1 && v[0] === target,
+    )
+  );
+}
+
+export function edgeUpdateText(status: EdgeUpdate | undefined, target: string) {
+  if (!status?.profiles)
+    return (
+      "目标 " +
+      target +
+      " · 等待 Edge 扩展连接。请使用安装目录下的 chromium 文件夹。"
+    );
+  const live =
+    "运行版本 " +
+    (status.versions.join("、") || "未上报") +
+    " · 后台脚本 " +
+    (status.workers.join("、") || "未上报");
+  return (
+    live +
+    (edgeConfirmed(status, target)
+      ? " · 已核验 " + status.confirmed + "/" + status.profiles
+      : " · 目标 " + target + " · 待核验")
+  );
+}
 
 export type EdgeFilter = "all" | "direct" | "proxy" | "other";
 export type EdgeItem = EdgeSite & {

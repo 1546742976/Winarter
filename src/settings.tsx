@@ -10,7 +10,9 @@ import {
   flowApp,
   size,
   type Action,
+  type EdgeUpdate,
 } from "./types";
+import { edgeConfirmed, edgeUpdateText } from "./edge";
 import { connectionText, portText } from "./gameFlows";
 import { useTrafficFilter } from "./traffic";
 import { siteIndex } from "./catalog";
@@ -37,6 +39,47 @@ function Setting({
     </div>
   );
 }
+function EdgeSettings() {
+  const { state, error, say, tell, refresh } = useApp();
+  const [checking, setChecking] = useState(false);
+  const update = error ? undefined : state.edge?.update;
+  async function sync() {
+    setChecking(true);
+    try {
+      const status = await rpc<EdgeUpdate>("edgeStatus");
+      if (edgeConfirmed(status, pkg.version)) {
+        tell(edgeUpdateText(status, pkg.version));
+      } else {
+        const { requested } = await rpc<{ requested: number }>("edgeSync");
+        tell(
+          requested
+            ? "已请求重载，正在等待 Edge 回报实际版本。"
+            : "未找到运行中的托管扩展，请检查扩展目录、启用状态和本机通信。",
+        );
+      }
+      await refresh();
+    } catch (e) {
+      say(e);
+    } finally {
+      setChecking(false);
+    }
+  }
+  return (
+    <Setting
+      name="Edge 扩展自动更新"
+      description={edgeUpdateText(update, pkg.version)}
+    >
+      <button disabled={checking} onClick={sync}>
+        {checking
+          ? "检查中…"
+          : edgeConfirmed(update, pkg.version)
+            ? "重新核验"
+            : "同步并核验"}
+      </button>
+    </Setting>
+  );
+}
+
 type McpState = { version?: string; command?: string | null };
 function McpSettings() {
   const { confirm, tell } = useApp();
@@ -599,6 +642,7 @@ export function Options({ guard }: { guard: boolean }) {
       <McpSettings />
       <h2 className="sectionTitle">浏览器扩展</h2>
       <section className="panel settings">
+        {system.platform === "windows" && <EdgeSettings />}
         {system.platform === "macos" && (
           <Setting
             name="Safari 配对 · 预览"

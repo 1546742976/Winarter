@@ -72,6 +72,14 @@ Var WinarterInteractiveUpgrade
     MessageBox MB_ICONEXCLAMATION|MB_OK "MCP 服务未同步，请在设置中重试更新。 / Retry the MCP update in Settings." /SD IDOK
     SetErrorLevel 2
   ${EndIf}
+  ; All extension files have been copied. Older unpacked Edge builds need a
+  ; one-time handoff. Only the next live heartbeat can confirm the version.
+  nsExec::ExecToStack /TIMEOUT=30000 '"$INSTDIR\winarter.exe" --sync-edge'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    DetailPrint "Winarter Edge sync pending ($0). Retry in Settings."
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

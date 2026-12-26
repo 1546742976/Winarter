@@ -83,6 +83,14 @@ export type LibraryGame = {
   running: boolean;
 };
 export type Conflict = { index: number; by: number; same: boolean };
+export type EdgeUpdate = {
+  expected: string;
+  versions: string[];
+  workers: string[];
+  profiles: number;
+  confirmed: number;
+  verified: boolean;
+};
 export type EdgeSite = {
   domain: string;
   app: string;
@@ -93,7 +101,13 @@ export type EdgeSite = {
   ruleId?: string | null;
 };
 export type State = {
-  edge?: { profiles: number; granted: number; sites: EdgeSite[]; exe: string };
+  edge?: {
+    profiles: number;
+    granted: number;
+    sites: EdgeSite[];
+    exe: string;
+    update?: EdgeUpdate;
+  };
   platform?: string;
   policy: Policy;
   rev: number;

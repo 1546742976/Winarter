@@ -13,6 +13,7 @@ const bundle = buildSync({
 }).outputFiles[0].text;
 const {
   edgeGroups,
+  edgeUpdateText,
   edgeOverride,
   appRule,
   appDraft,
@@ -47,6 +48,29 @@ function db(rules = [], extra = {}) {
 }
 const flow = (id, host, app, chain = ["DIRECT"]) => ({ id, host, app, chain });
 const group = (rows) => groupRows(rows, true);
+test("Edge version labels only confirm a current desktop, manifest and worker", () => {
+  const target = "0.1.13";
+  const ok = {
+    expected: target,
+    profiles: 1,
+    confirmed: 1,
+    verified: true,
+    versions: [target],
+    workers: [target],
+  };
+  assert.match(edgeUpdateText(ok, target), /已核验 1\/1/);
+  assert.match(edgeUpdateText(undefined, target), /等待/);
+  for (const change of [
+    { profiles: 0, confirmed: 0 },
+    { expected: "0.1.12" },
+    { workers: ["0.1.12"] },
+    { versions: ["0.1.12", target] },
+    { profiles: 2 },
+    { verified: false },
+  ]) {
+    assert.doesNotMatch(edgeUpdateText({ ...ok, ...change }, target), /已核验/);
+  }
+});
 test("an app row owns only its path and never mutates its shared name rule", () => {
   const apps = ["C:/Old/Player.exe", "D:/New/Player.exe"].map((path) => ({
     path,
