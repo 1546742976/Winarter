@@ -45,30 +45,70 @@ impl Switch {
             vars: self.fields.vars & now.active.vars,
         }
     }
-    fn restore(self, desktop: &dyn Desktop, pause: bool) -> Result<()> {
+    fn keep_verified(self, input: Input) -> bool {
+        input.enabled && self.original != 0 && (input.port == 0 || input.port == self.original)
+    }
+
+    // TUN can be enabled in the same poll that discovers an external edit.
+    // The normal monitor cannot establish a new lease while applied=false.
+    // Carry across only the fields previously verified by this switch which
+    // still point at our endpoint. This arms the monitor; it does not pause
+    // the proxy. A real outage still requires repeated connection refusals.
+    fn handoff(self, prior: Lease, now: Settings) -> Option<Lease> {
+        let active = now.active.common(self.fields);
+        if now.managed_elsewhere || active == Fields::default() {
+            return None;
+        }
+        if prior.suspended {
+            // A different port's paused variables are not ours to replace.
+            return (prior.port == self.original).then(|| prior.bridge(self.original, active));
+        }
+        let fields = if prior.port == self.original {
+            prior.fields.union(active)
+        } else {
+            active
+        };
+        Some(Lease {
+            port: self.original,
+            fields,
+            ..Default::default()
+        })
+    }
+
+    fn restore(self, desktop: &dyn Desktop, monitor: bool) -> Result<()> {
         if self == Self::default() {
             return Ok(());
         }
-        if self.parked {
-            return storage::save(FILE, &Self::default());
-        }
-        let old = desktop.settings(self.local)?;
+        let old = if self.parked {
+            Settings::default()
+        } else {
+            desktop.settings(self.local)?
+        };
         let ours = self.ours(old);
         if ours != Fields::default() {
             // Never point an enabled setting at a different application that
             // took over the original port. Suspend first, then put back just
             // the disabled LAN address. Variables stay empty until verified.
             let occupied = windows::foreign_listener(self.original);
+            let active = old.active.common(ours);
+            // Journal before changing the first address. If switching back
+            // to a stopped core, the normal monitor will reconfirm refusal
+            // over the full grace period before pausing any eligible values.
+            let hold = if occupied {
+                Some(Lease::load()?.bridge(self.original, active))
+            } else if monitor {
+                self.handoff(Lease::load()?, old)
+            } else {
+                None
+            };
+            if let Some(hold) = hold {
+                storage::save(RECOVERY, &hold)?;
+            }
             if occupied {
-                let active = old.active.common(ours);
-                storage::save(
-                    RECOVERY,
-                    &Lease {
-                        port: self.original,
-                        fields: active,
-                        suspended: true,
-                    },
-                )?;
+                ensure!(
+                    ours.lan == 0 || old.active.lan == active.lan,
+                    "系统代理已被修改"
+                );
                 desktop.apply(self.local, active, false)?;
                 if ours.lan != 0 {
                     desktop.redirect(
@@ -85,21 +125,23 @@ impl Switch {
             }
             let remaining = self.ours(desktop.settings(self.local)?);
             ensure!(remaining == Fields::default(), "尚有独立直连地址未恢复");
-            if pause && !occupied {
-                // Bridge back to the existing keepDirect journal if the
-                // feature is disabled while the verified core is stopped.
-                let active = desktop.settings(self.original)?.active.common(ours);
-                if active != Fields::default() {
-                    storage::save(
-                        RECOVERY,
-                        &Lease {
-                            port: self.original,
-                            fields: active,
-                            suspended: true,
-                        },
-                    )?;
-                    desktop.apply(self.original, active, false)?;
-                }
+            if let Some(hold) = hold {
+                let now = desktop.settings(self.original)?;
+                let checked = if hold.suspended {
+                    hold.release(now)
+                } else {
+                    Lease {
+                        fields: hold.fields.common(now.active),
+                        ..hold
+                    }
+                };
+                storage::save(RECOVERY, &checked)?;
+            }
+        } else if monitor {
+            // A clean exit or Verge itself may have restored the address
+            // before this poll. Retain only the recorded subset.
+            if let Some(hold) = self.handoff(Lease::load()?, desktop.settings(self.original)?) {
+                storage::save(RECOVERY, &hold)?;
             }
         }
         storage::save(FILE, &Self::default())
@@ -168,12 +210,7 @@ impl Manager {
         self.last = Some(input);
         if !input.bypass {
             if saved.local != 0 && current() {
-                saved.restore(
-                    desktop,
-                    input.enabled
-                        && !input.online
-                        && windows::probe(saved.original, false) == Probe::Refused,
-                )?;
+                saved.restore(desktop, saved.keep_verified(input))?;
             }
             self.service.stop();
             self.offline = None;
@@ -303,6 +340,102 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tun_pause_preserves_only_verified_fields_until_a_real_outage() {
+        use super::super::{Monitor, Step, GRACE};
+        let switch = Switch {
+            original: 7897,
+            local: 28791,
+            fields: Fields {
+                lan: 3,
+                vars: 0b10101,
+            },
+            parked: false,
+        };
+        let mut input = Input {
+            enabled: true,
+            bypass: false,
+            online: true,
+            applied: false,
+            port: 7897,
+        };
+        assert!(switch.keep_verified(input));
+        let now = Settings {
+            active: Fields {
+                lan: 3,
+                vars: 0b11100,
+            },
+            ..Default::default()
+        };
+        let lease = switch.handoff(Lease::default(), now).unwrap();
+        assert_eq!(
+            lease.fields,
+            Fields {
+                lan: 3,
+                vars: 0b10100
+            }
+        );
+        assert_eq!(lease.port, switch.original);
+        assert!(!lease.suspended);
+        let mut monitor = Monitor::default();
+        let at = Instant::now();
+        assert_eq!(monitor.step(input, lease, Probe::Verified, at), Step::Wait);
+        input.online = false;
+        assert_eq!(monitor.step(input, lease, Probe::Unknown, at), Step::Wait);
+        assert_eq!(monitor.step(input, lease, Probe::Refused, at), Step::Wait);
+        assert_eq!(
+            monitor.step(input, lease, Probe::Refused, at + GRACE),
+            Step::Release
+        );
+        let changed = Settings {
+            active: Fields {
+                lan: 0,
+                vars: 0b11011,
+            },
+            ..Default::default()
+        };
+        let eligible = lease.release(changed);
+        assert_eq!(
+            eligible.remaining(),
+            Fields {
+                lan: 0,
+                vars: 0b10000
+            }
+        );
+        assert!(!switch.keep_verified(Input {
+            enabled: false,
+            ..input
+        }));
+        assert!(!switch.keep_verified(Input {
+            port: 7898,
+            ..input
+        }));
+        assert!(switch
+            .handoff(Lease::default(), Settings::default())
+            .is_none());
+        assert!(switch
+            .handoff(
+                Lease::default(),
+                Settings {
+                    managed_elsewhere: true,
+                    ..now
+                }
+            )
+            .is_none());
+        assert!(switch
+            .handoff(Lease::planned(7898, now.active), now)
+            .is_none());
+        assert_eq!(
+            Switch {
+                parked: true,
+                ..switch
+            }
+            .handoff(Lease::default(), now),
+            Some(lease)
+        );
+    }
+
     #[test]
     fn rollback_only_touches_the_original_subset_still_pointing_to_us() {
         let s = Switch {

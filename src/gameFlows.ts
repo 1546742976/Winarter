@@ -106,12 +106,35 @@ export function gameTraffic(
   d: Accelerator,
   g: GameSession,
 ) {
-  return conns.filter(
-    (c) =>
-      !!c.gameApp &&
-      sameApp(c.gameApp, g.app) &&
-      sameApp(c.relayApp || c.app, d.app),
-  );
+  const seen = new Set<string>();
+  const peers = d.games.filter((item) => sameApp(item.app, g.app));
+  return conns.filter((c) => {
+    if (
+      c.bypass ||
+      !c.gameApp ||
+      !sameApp(c.gameApp, g.app) ||
+      !sameApp(c.relayApp || c.app, d.app) ||
+      (c.id && seen.has(c.id))
+    )
+      return false;
+    if (c.gameInstance || g.instance) {
+      if (c.gameInstance !== g.instance) return false;
+    } else if (peers.length > 1) {
+      // Old worker snapshots lack instance IDs. Only a unique local relay
+      // pair can distinguish two launches of the same executable.
+      const owns = (item: GameSession) =>
+        item.links?.some(
+          (link) =>
+            link.network === c.network &&
+            link.gamePort === c.sourcePort &&
+            link.acceleratorPort === c.destinationPort,
+        );
+      if (!c.relayApp || !owns(g) || peers.filter(owns).length !== 1)
+        return false;
+    }
+    if (c.id) seen.add(c.id);
+    return true;
+  });
 }
 
 export const clientPath = (p: Accelerator) => p.launcher || p.app;

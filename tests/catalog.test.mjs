@@ -14,6 +14,9 @@ const bundle = buildSync({
 const {
   edgeGroups,
   edgeOverride,
+  appRule,
+  appDraft,
+  hostMatch,
   siteRoot,
   siteName,
   siteSuggestion,
@@ -44,6 +47,88 @@ function db(rules = [], extra = {}) {
 }
 const flow = (id, host, app, chain = ["DIRECT"]) => ({ id, host, app, chain });
 const group = (rows) => groupRows(rows, true);
+test("an app row owns only its path and never mutates its shared name rule", () => {
+  const apps = ["C:/Old/Player.exe", "D:/New/Player.exe"].map((path) => ({
+    path,
+    name: "Player",
+    installed: true,
+  }));
+  const common = { ...fresh("", "Player.exe"), action: "direct" };
+  const rows = (rules) =>
+    applicationRows(db(rules, { platform: "windows" }), apps, 3, "");
+  const [first, second] = rows([common]);
+  assert.equal(first.r, undefined);
+  assert.equal(first.inherited, common);
+  assert.equal(second.inherited, common);
+  assert.deepEqual(missingPaths([first, second]), []);
+  const edit = appDraft(first.app, first.r, first.inherited);
+  assert.equal(edit.app, apps[0].path);
+  assert.notEqual(edit.id, common.id);
+  assert.equal(edit.action, "direct");
+  const override = { ...edit, action: "proxy" };
+  const [changed, other] = rows([override, common]);
+  assert.equal(changed.r, override);
+  assert.equal(changed.inherited, undefined);
+  assert.equal(other.r, undefined);
+  assert.equal(other.inherited, common);
+  const disabled = { ...override, disabled: true };
+  const [reverted] = rows([disabled, common]);
+  assert.equal(reverted.r, disabled);
+  assert.equal(reverted.inherited, common);
+  assert.equal(appRule([disabled, common], first.app), common);
+  assert.equal(rows([common, override])[0].inherited, common); // Manual shadow.
+  assert.equal(rows([common])[0].inherited, common);
+});
+test("Linux case-distinct paths, names and observed traffic remain separate", () => {
+  const apps = ["/opt/Demo/Foo", "/opt/Demo/foo"].map((path) => ({
+    path,
+    name: "Demo",
+    installed: true,
+  }));
+  const [a, b] = apps;
+  const direct = { ...fresh("", "Foo"), action: "direct" };
+  const proxy = fresh("", b.path);
+  const site = fresh("example.test", a.path);
+  const state = db([direct, proxy, site], {
+    platform: "linux",
+    connections: [
+      flow("1", "example.test", "Foo"),
+      flow("2", "example.test", b.path, ["Proxy"]),
+    ],
+  });
+  const rows = applicationRows(state, apps, 0, "");
+  assert.equal(group(rows).length, 2);
+  assert.deepEqual(
+    rows.map((x) => x.list.map((c) => c.id)),
+    [["1"], ["2"]],
+  );
+  assert.equal(rows[0].inherited, direct);
+  assert.equal(rows[1].r, proxy);
+  assert.equal(appRule([direct], b.path, "linux"), undefined);
+  assert.equal(appRule([direct], b.path, "windows"), direct);
+  assert.equal(appRule([proxy], a.path, "windows"), proxy);
+  assert.equal(appRule([proxy], a.path, "linux"), undefined);
+  state.connections[0].app = a.path;
+  assert.deepEqual(
+    websiteRows(state, 0, "")[0].list.map((x) => x.id),
+    ["1"],
+  );
+});
+test("new Edge overrides include children, existing exact exceptions stay exact", () => {
+  const domain = "example.org",
+    app = "C:/Edge/msedge.exe";
+  const global = { ...fresh(domain), exact: true, action: "direct" };
+  const item = { domain, app, ruleId: global.id };
+  const quick = edgeOverride([global], item, "proxy");
+  assert.equal(quick.exact, fresh(domain, app).exact);
+  assert.notEqual(quick.id, global.id);
+  assert.ok(hostMatch(quick, domain) && hostMatch(quick, "child." + domain));
+  const own = { ...quick, exact: true };
+  const saved = edgeOverride([own, global], item, "direct");
+  assert.equal(saved.id, own.id);
+  assert.equal(saved.exact, true);
+  assert.equal(hostMatch(saved, "child." + domain), false);
+});
 test("Edge identifies tab sources, distinguishes actual routes and limits overrides to Edge", () => {
   const app = "C:/Program Files/Microsoft/Edge/Application/msedge.exe";
   const site = (domain, action, tab = false) => ({

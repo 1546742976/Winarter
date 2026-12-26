@@ -75,7 +75,9 @@ function McpSettings() {
       const info = await rpc<{
         version: string;
         count: number;
-        running: boolean;
+        running: boolean | null;
+        worker: "ready" | "busy" | "stopped" | "unknown";
+        online: boolean | null;
       }>("mcpCheck");
       status(
         "本机握手成功 · v" +
@@ -83,7 +85,13 @@ function McpSettings() {
           " · " +
           info.count +
           " 个工具 · " +
-          (info.running ? "已连接后台" : "后台未运行"),
+          (info.worker === "busy"
+            ? "后台忙，稍后重试 · Clash 状态未知"
+            : info.worker === "ready"
+              ? "已连接后台 · Clash " + (info.online ? "在线" : "离线")
+              : info.worker === "stopped"
+                ? "后台未运行"
+                : "后台状态未知，稍后重试"),
       );
     } catch (e) {
       status(String(e));
@@ -719,7 +727,7 @@ export function Monitor() {
   const { state, query, navigate } = useApp();
   const [gamesOnly, setGamesOnly] = useState(false);
   const [path, setPath] = useState<"all" | "bypass" | "core">("all");
-  const sites = siteIndex(state.policy.rules);
+  const sites = siteIndex(state.policy.rules, state.platform);
   const q = siteQuery(query);
   const list = state.connections.filter(
     (c) =>
@@ -733,7 +741,7 @@ export function Monitor() {
   );
   const traffic = useTrafficFilter(
     list.map((c) => ({
-      r: appRule(state.policy.rules, flowApp(c)),
+      r: appRule(state.policy.rules, flowApp(c), state.platform),
       website: sites.match(c.host, c.app),
       list: [c],
     })),

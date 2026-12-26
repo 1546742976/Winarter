@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import { newest } from "../scripts/release-order.mjs";
+import { parse } from "yaml";
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join, dirname } from "node:path";
@@ -10,6 +12,46 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs";
+
+test("all stable versions can queue and a late older build never replaces Latest", () => {
+  const workflow = parse(readFileSync(".github/workflows/release.yml", "utf8"));
+  assert.deepEqual(workflow.jobs.release.concurrency, {
+    group: "winarter-publish",
+    queue: "max",
+    "cancel-in-progress": false,
+  });
+  const published = [
+    [
+      { tag_name: "v0.2.0", draft: true },
+      { tag_name: "v0.2.1", prerelease: true },
+    ],
+    [{ tag_name: "v0.1.9" }],
+  ];
+  let latest;
+  const assets = new Map();
+  for (const tag of ["v0.1.11", "v0.1.12", "v0.1.10", "v0.1.11"]) {
+    const candidate = newest(tag, published);
+    if (assets.has(tag)) {
+      assert.equal(candidate, false);
+      continue;
+    }
+    if (candidate) latest = tag;
+    assets.set(tag, 1);
+    published[1].push({ tag_name: tag });
+  }
+  assert.equal(assets.size, 3);
+  assert.equal(latest, "v0.1.12");
+  assert.ok(newest("v1.0.0", published));
+  assert.ok(!newest("v0.1.8", published));
+  assert.throws(() => newest("invalid", published));
+  assert.throws(() => newest("v0.2.0", [{ error: "not a page" }]));
+  const result = execFileSync(
+    process.execPath,
+    ["scripts/release-order.mjs", "v0.1.10"],
+    { input: JSON.stringify(published), encoding: "utf8" },
+  );
+  assert.equal(result.trim(), "false");
+});
 
 test("prepare one version without changing dependency versions or touching Git", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "winarter-version-"));

@@ -76,8 +76,53 @@ pub fn single(name: &str) -> Result<fs::File> {
 fn send(req: &Value) -> Result<Value> {
     send_with_timeout(req, Duration::from_secs(50))
 }
-pub(crate) fn monitor_state() -> Result<Value> {
-    send_with_timeout(&json!({"op":"proxyState"}), Duration::from_secs(3))
+// Do not create a lock (or even a data directory) from a read-only MCP call.
+// The worker owns this lock from before initialization through final cleanup.
+fn worker_running() -> Result<bool> {
+    lock_held(&storage::home()?.join("worker.lock"))
+}
+fn lock_held(path: &std::path::Path) -> Result<bool> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    match fs2::FileExt::try_lock_exclusive(&file) {
+        Ok(()) => Ok(false),
+        Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+pub(crate) enum Monitor {
+    Ready(Value),
+    Busy,
+    Stopped,
+    Unknown,
+}
+fn monitor_failure(error: &anyhow::Error, running: Result<bool>) -> Monitor {
+    use std::io::ErrorKind;
+    match running {
+        Ok(false) => Monitor::Stopped,
+        Ok(true)
+            if error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
+            }) =>
+        {
+            Monitor::Busy
+        }
+        _ => Monitor::Unknown,
+    }
+}
+pub(crate) fn monitor_state() -> Monitor {
+    match send_with_timeout(
+        &json!({"op":"proxyState","monitor":true}),
+        Duration::from_secs(3),
+    ) {
+        Ok(s) if s["busy"] == true => Monitor::Busy,
+        Ok(s) if s["online"].is_boolean() && s["rev"].is_u64() => Monitor::Ready(s),
+        Ok(_) => Monitor::Unknown,
+        Err(e) => monitor_failure(&e, worker_running()),
+    }
 }
 fn send_with_timeout(req: &Value, timeout: Duration) -> Result<Value> {
     let ep: Endpoint = storage::load("service.json")?;
@@ -96,6 +141,48 @@ pub fn call(req: &Value) -> Result<Value> {
     }
     send(req)
 }
+fn stop_and_confirm(
+    mut running: impl FnMut() -> Result<bool>,
+    shutdown: impl FnOnce() -> Result<Value>,
+    timeout: Duration,
+) -> Result<()> {
+    if !running()? {
+        return Ok(());
+    }
+    match shutdown() {
+        Ok(ack) => ensure!(ack == true, "后台未确认退出"),
+        Err(e) if running()? => return Err(e.context("后台拒绝退出，请检查临时规则恢复状态")),
+        Err(_) => return Ok(()), // Another window completed the shutdown first.
+    }
+    let start = Instant::now();
+    while running()? {
+        ensure!(start.elapsed() < timeout, "后台未能及时退出，请稍后重试");
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    Ok(())
+}
+pub fn stop_worker(upgrade: bool) -> Result<()> {
+    if upgrade {
+        crate::guard::check_upgrade()?;
+    }
+    stop_and_confirm(
+        worker_running,
+        || send(&json!({"op":"shutdown","upgrade":upgrade})),
+        Duration::from_secs(10),
+    )?;
+    if upgrade {
+        // A legacy worker has no upgrade-aware shutdown path. Verify the
+        // service processed its final policy before the installer proceeds.
+        crate::guard::confirm_upgrade()?;
+    }
+    Ok(())
+}
+pub fn quit_ui() -> Result<()> {
+    if worker_running()? {
+        send(&json!({"op":"quitUi"}))?;
+    }
+    Ok(())
+}
 pub fn start() -> Result<()> {
     if send(&json!({"op":"ping"})).is_ok() {
         return Ok(());
@@ -113,7 +200,7 @@ pub fn start() -> Result<()> {
 // as the desktop. Never overwrite a script changed in another application.
 pub fn restore_for_removal() -> Result<()> {
     let db: Value = storage::load("state.json")?;
-    if db["link"].is_null() {
+    if db["link"].is_null() && !crate::verge::has_pending()? {
         return Ok(());
     }
     let running = send(&json!({"op":"ping"})).is_ok();
@@ -122,6 +209,10 @@ pub fn restore_for_removal() -> Result<()> {
     }
     let result = (|| -> Result<()> {
         let state = send(&json!({"op":"refresh"}))?;
+        ensure!(
+            state["recoveryPending"] != true && !crate::verge::has_pending()?,
+            "订阅事务仍未恢复，请先启动 Clash 并重新检测"
+        );
         if state["linked"] == true {
             let op = if state["online"] == true {
                 "unlink"
@@ -131,6 +222,7 @@ pub fn restore_for_removal() -> Result<()> {
             let updated = send(&json!({"op":op,"rev":state["rev"]}))?;
             ensure!(updated["linked"] == false, "订阅仍在使用");
         }
+        ensure!(!crate::verge::has_pending()?, "订阅恢复尚未完成");
         Ok(())
     })();
     if !running {
@@ -223,7 +315,10 @@ pub fn serve() -> Result<()> {
                 .filter(|n| *n <= 800_000)
                 .and_then(|_| {
                     safari
-                        .exchange(&bytes, |data| {
+                        .exchange(&bytes, |mut data| {
+                            if let Some(fields) = data.as_object_mut() {
+                                fields.remove("browserPath");
+                            }
                             if data["kind"] == "open" {
                                 hidden(std::env::current_exe()?).spawn()?;
                                 return Ok(json!({"ok":true}));
@@ -260,6 +355,13 @@ pub fn serve() -> Result<()> {
             if data["op"] == "ping" {
                 return Ok(json!(true));
             }
+            if data["op"] == "proxyState" && data["monitor"] == true {
+                return match engine.try_lock() {
+                    Ok(mut e) => e.handle(data),
+                    Err(std::sync::TryLockError::WouldBlock) => Ok(json!({"busy":true})),
+                    Err(_) => bail!("后台状态异常"),
+                };
+            }
             let mut e = engine.lock().map_err(|_| anyhow::anyhow!("后台状态异常"))?;
             let result = e.handle(data);
             if e.exiting {
@@ -288,6 +390,7 @@ pub fn native() -> Result<()> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     let mut last_open = None::<Instant>;
+    let browser_path = discovery::native_browser_path();
     loop {
         let mut length = [0; 4];
         if input.read_exact(&mut length).is_err() {
@@ -300,6 +403,9 @@ pub fn native() -> Result<()> {
         let mut data: Value = serde_json::from_slice(&bytes)?;
         ensure!(data.is_object(), "消息无效");
         data["op"] = json!("extension");
+        // Only the host can establish the parent executable. Never accept a
+        // path supplied by extension messages, including when lookup failed.
+        data["browserPath"] = json!(browser_path);
         let reply = if data["kind"] == "open" {
             if last_open.is_none_or(|t| t.elapsed().as_secs() > 2) {
                 hidden(std::env::current_exe()?).spawn()?;
@@ -328,4 +434,59 @@ pub fn native() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn lock_probe_is_read_only_and_waits_for_the_worker_to_release_it() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("worker.lock");
+        assert!(!lock_held(&path)?);
+        assert!(!path.exists());
+        let held = fs::File::create(&path)?;
+        fs2::FileExt::try_lock_exclusive(&held)?;
+        assert!(lock_held(&path)?);
+        drop(held);
+        assert!(!lock_held(&path)?);
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_requires_acknowledgement_and_lock_release() {
+        stop_and_confirm(|| Ok(false), || panic!("stopped already"), Duration::ZERO).unwrap();
+        let refusal = stop_and_confirm(|| Ok(true), || bail!("游戏端口恢复失败"), Duration::ZERO)
+            .unwrap_err();
+        assert!(format!("{refusal:#}").contains("游戏端口恢复失败"));
+        assert!(stop_and_confirm(|| Ok(true), || Ok(json!(false)), Duration::ZERO).is_err());
+        assert!(stop_and_confirm(|| Ok(true), || Ok(json!(true)), Duration::ZERO).is_err());
+        let mut held = [true, false].into_iter();
+        stop_and_confirm(
+            || Ok(held.next().unwrap()),
+            || Ok(json!(true)),
+            Duration::ZERO,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn monitor_distinguishes_busy_from_absent_and_unknown() {
+        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
+            let err = Error::from(kind).into();
+            assert!(matches!(monitor_failure(&err, Ok(true)), Monitor::Busy));
+            assert!(matches!(monitor_failure(&err, Ok(false)), Monitor::Stopped));
+            assert!(matches!(
+                monitor_failure(&err, Err(anyhow::anyhow!("no access"))),
+                Monitor::Unknown
+            ));
+        }
+        let invalid = anyhow::anyhow!("unexpected worker response");
+        assert!(matches!(
+            monitor_failure(&invalid, Ok(true)),
+            Monitor::Unknown
+        ));
+    }
 }

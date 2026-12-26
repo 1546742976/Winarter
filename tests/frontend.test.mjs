@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { buildSync } from "esbuild";
 import { createHash } from "node:crypto";
+import { runInNewContext } from "node:vm";
 const text = buildSync({
   entryPoints: ["src/types.ts"],
   write: false,
@@ -12,6 +13,115 @@ const text = buildSync({
 const model = await import(
   "data:text/javascript;base64," + Buffer.from(text).toString("base64")
 );
+// Exercise the actual JSX callbacks without mounting a WebView or starting
+// the desktop worker. Only hooks and unrelated child components are stubbed.
+function appControls(view, store) {
+  const code = buildSync({
+    entryPoints: ["src/" + view + ".tsx"],
+    bundle: true,
+    write: false,
+    format: "cjs",
+    external: [
+      "react",
+      "lucide-react",
+      "./store",
+      "./api",
+      "./traffic",
+      "./proxy",
+      "./games",
+      "./edgePanel",
+      "./groups",
+    ],
+  }).outputFiles[0].text;
+  const jsx = (type, props) => ({ type, props });
+  const module = { exports: {} };
+  const stubs = {
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    react: {
+      useState: (v) => [typeof v === "function" ? v() : v, () => {}],
+      useMemo: (fn) => fn(),
+    },
+    "./store": { useApp: () => store },
+    "./traffic": {
+      useTrafficFilter: (filtered) => ({ filtered, filter: "all" }),
+    },
+  };
+  runInNewContext(code, {
+    module,
+    require: (id) => stubs[id] || {},
+    crypto,
+    URL,
+  });
+  const root =
+    view === "manage"
+      ? module.exports.Manage({ sites: false })
+      : module.exports.Dashboard();
+  function* controls(node) {
+    if (Array.isArray(node)) {
+      for (const child of node) yield* controls(child);
+    } else if (node?.props) {
+      yield node.props;
+      yield* controls(node.props.children);
+    }
+  }
+  return [...controls(root)];
+}
+test("management and dashboard callbacks only edit or cancel the selected installation", () => {
+  const apps = ["C:/Old/Player.exe", "D:/New/Player.exe"].map((path) => ({
+    path,
+    name: "Player",
+    installed: true,
+  }));
+  const shared = { ...model.fresh("", "Player.exe"), action: "direct" };
+  let saved, edit, removed;
+  const state = {
+    ...model.blank,
+    policy: { ...model.blank.policy, rules: [shared] },
+    connections: apps.map(({ path }) => ({ app: path, chain: ["DIRECT"] })),
+  };
+  const store = {
+    query: "",
+    state,
+    apps,
+    upsert: (x) => (saved = x),
+    edit: (x) => (edit = x),
+    remove: (x) => (removed = x),
+  };
+  const list = appControls("manage", store);
+  list
+    .find((x) => x["aria-label"] === "Player代理")
+    .onClick({ stopPropagation() {} });
+  assert.equal(saved.app, apps[0].path);
+  assert.notEqual(saved.id, shared.id);
+  assert.equal(model.appRule([saved, shared], apps[1].path), shared);
+  list.find((x) => x.children === "高级设置 ›").onClick();
+  assert.equal(edit.app, apps[0].path);
+  assert.notEqual(edit.id, shared.id);
+  assert.equal(
+    list.some((x) => x.children === "取消设置"),
+    false,
+  );
+  list.find((x) => x.children === "编辑全部同名程序的规则").onClick();
+  assert.equal(edit.id, shared.id);
+  const disabled = { ...saved, disabled: true };
+  state.policy.rules = [disabled, shared];
+  const dashboard = appControls("dashboard", store);
+  const selects = dashboard.filter(
+    (x) => x["aria-label"] === "Player.exe 策略",
+  );
+  assert.deepEqual(
+    selects.map((x) => x.value),
+    ["direct", "direct"],
+  );
+  selects[0].onChange({ target: { value: "proxy" } });
+  assert.equal(saved.id, disabled.id);
+  assert.equal(saved.disabled, false);
+  appControls("manage", store)
+    .find((x) => x.children === "取消设置")
+    .onClick();
+  assert.equal(removed.id, disabled.id);
+  assert.equal(shared.action, "direct");
+});
 test("Windows uses the rule list drag handler in both the release and the WebView2 test", () => {
   for (const config of ["src-tauri/tauri.conf.json", "tests/webview.json"]) {
     const main = JSON.parse(readFileSync(config, "utf8")).app.windows[0];

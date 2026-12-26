@@ -456,7 +456,17 @@ test(
           servicePipe ? { ...base, "external-controller": "" } : base,
         ),
       );
-      await start(base);
+      // Crash window after the first controller reload, before state.json.
+      // The old (unversioned) journal must restore both files and live routes.
+      mkdirSync(dataDir, { recursive: true });
+      const pending = join(dataDir, "pending.json");
+      const after = "// Winarter managed v1\n" + original;
+      writeFileSync(script, after);
+      writeFileSync(pending, JSON.stringify({
+        before: original, after, profile: "demo", file: "sample.js",
+      }));
+      await start(merge(policy));
+      await check("docs.github.com", "DIRECT");
       const worker = spawn(desktop, ["--worker"], {
         env: { ...process.env, WINARTER_TEST_ROOT: home },
         windowsHide: true,
@@ -490,6 +500,12 @@ test(
         assert.ok(state.online, state.fault);
         assert.equal(state.transport, servicePipe ? "servicePipe" : "http");
         assert.ok(state.targets.includes("Route"));
+        assert.equal(state.linked, false);
+        assert.equal(state.recoveryPending, false);
+        assert.equal(readFileSync(script, "utf8"), original);
+        assert.equal(JSON.parse(readFileSync(pending, "utf8")), null);
+        await check("docs.github.com", "PROXY");
+        t.diagnostic("Interrupted first link recovered on disk and in the running core");
         state = await rpc("save", { rev: state.rev, policy });
         state = await rpc("link", { rev: state.rev });
         assert.ok(state.applied, state.fault);
@@ -721,12 +737,18 @@ test(
         }
         state = await rpc("refresh");
         writeFileSync(script, injected + "\n// external edit");
+        const previousRev = state.rev;
+        state = await rpc("refresh");
+        assert.ok(state.online && !state.applied && !state.pendingSync);
         await assert.rejects(
           rpc("save", { policy, rev: state.rev }),
           /外部修改/,
         );
+        assert.equal((await rpc("state")).rev, previousRev);
+        assert.equal(JSON.parse(readFileSync(join(dataDir, "state.json"), "utf8")).rev, previousRev);
         assert.ok(readFileSync(script, "utf8").endsWith("// external edit"));
         writeFileSync(script, injected);
+        state = await rpc("refresh");
         // Manual order can deliberately put the process above its exceptions.
         // Keep the conflict warning and the user's option to override it.
         const manual = { ...policy, manual: true };
@@ -792,10 +814,12 @@ test(
         assert.equal(state.applied, true, state.fault);
         await check("docs.github.com", "DIRECT");
         await check("scoped.test", "PROXY");
-        // The desktop often stores a full path. The extension can only
-        // create an exception by executable name.
+        // Only a verified native parent may use a full-path rule. The
+        // authenticated fixture below stands in for the native bridge.
         const { exe } = await ext("get");
         const browser = join(home, exe);
+        const fromBrowser = (kind,fields = {}) =>
+          ext(kind,{...fields,browserPath:browser});
         state = await rpc("save", {
           rev: state.rev,
           policy: {
@@ -806,8 +830,11 @@ test(
             ],
           },
         });
-        assert.equal((await ext("get")).rule.id, "browser");
-        const scoped = await ext("set", {
+        assert.notEqual((await ext("get")).rule?.id, "browser");
+        assert.notEqual(
+          (await ext("get",{browserPath:join(home,"other-copy",exe)})).rule?.id, "browser");
+        assert.equal((await fromBrowser("get")).rule.id, "browser");
+        const scoped = await fromBrowser("set", {
           rev: state.rev,
           rule: rule("new", exe, "github.com", "proxy"),
         });
@@ -819,10 +846,10 @@ test(
         });
         assert.equal(child.rules[0].id, scoped.rule.id);
         assert.equal(
-          (await ext("get", { domain: "other.test" })).rule.id,
+          (await fromBrowser("get", { domain: "other.test" })).rule.id,
           "browser",
         );
-        const cleared = await ext("remove", {
+        const cleared = await fromBrowser("remove", {
           rev: scoped.rev,
           rule: scoped.rule,
         });
@@ -1003,6 +1030,13 @@ test(
         }
         let managed = readFileSync(script, "utf8");
         await stop();
+        if (windows) {
+          // A v0.1.11 worker could die after saving suspended=true and
+          // before actually releasing the LAN setting or proxy variables.
+          writeFileSync(join(dataDir, "direct-lease.json"), JSON.stringify({
+            port, fields: { lan: 3, vars: 31 }, suspended: true,
+          }));
+        }
         state = await rpc("refresh");
         assert.equal(state.online, false);
         // Accept and read requests but never reply, as a frozen core would do.
@@ -1206,7 +1240,8 @@ test(
         );
         if (windows) {
           stopped.clear();
-          const originalProfile = {
+          const { nestedProfile } = await import("./bypass.mjs");
+          const originalProfile = nestedProfile({
             ...base,
             rules: [
               "IP-CIDR,127.0.0.1/32,Route,no-resolve",
@@ -1215,11 +1250,12 @@ test(
                 basename(process.execPath) +
                 "),(DOMAIN,logic.test)),Preferred",
               "PROCESS-NAME,winarter.exe,REJECT",
+              "PROCESS-NAME," + basename(process.execPath) + ",PASS",
               "PROCESS-NAME-REGEX,(?i)^node[.]exe$,Backup",
               "PROCESS-PATH," + process.execPath + ",Fallback",
               ...base.rules,
             ],
-          };
+          });
           writeFileSync(
             runtime,
             JSON.stringify(

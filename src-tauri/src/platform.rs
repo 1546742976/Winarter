@@ -72,6 +72,48 @@ pub fn autostart(change: Option<bool>) -> Result<bool> {
         .and_then(|k| k.get_value::<String, _>("Winarter"))
         .is_ok_and(|s| s == expected))
 }
+// Filenames are shared across installations. Only an exact match to the
+// launcher and arguments we would write belongs to this installation.
+#[cfg(any(unix, test))]
+fn local_registration(file: &Path, expected: &[u8], change: Option<bool>) -> Result<bool> {
+    let metadata = match std::fs::symlink_metadata(file) {
+        Ok(meta) => Some(meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let owned = if let Some(m) = &metadata {
+        m.is_file()
+            && !m.is_symlink()
+            && m.len() == expected.len() as u64
+            && std::fs::read(file)? == expected
+    } else {
+        false
+    };
+    match change {
+        Some(true) if !owned => {
+            ensure!(
+                metadata.is_none(),
+                "已有其他安装或自定义配置，请先检查 {}",
+                file.display()
+            );
+            let dir = file
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("配置目录无效"))?;
+            std::fs::create_dir_all(dir)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            std::io::Write::write_all(&mut tmp, expected)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(file)?;
+            Ok(true)
+        }
+        Some(false) if owned => {
+            std::fs::remove_file(file)?;
+            Ok(false)
+        }
+        _ => Ok(owned),
+    }
+}
+
 #[cfg(not(windows))]
 pub fn autostart(change: Option<bool>) -> Result<bool> {
     let exe = launcher_path()?;
@@ -104,14 +146,7 @@ pub fn autostart(change: Option<bool>) -> Result<bool> {
                 .replace('<', "&lt;")
         ),
     );
-    if let Some(on) = change {
-        if on {
-            storage::write(&file, contents.as_bytes())?
-        } else if file.exists() {
-            std::fs::remove_file(&file)?
-        }
-    }
-    Ok(file.exists())
+    local_registration(&file, contents.as_bytes(), change)
 }
 pub fn register(on: bool) -> Result<()> {
     let name = "io.winarter.bridge";
@@ -177,22 +212,36 @@ pub fn register(on: bool) -> Result<()> {
         ];
         for folder in dirs {
             let file = dir.join(folder).join(format!("{name}.json"));
-            if on {
-                storage::write(
-                    &file,
-                    &serde_json::to_vec_pretty(if folder.to_lowercase().contains("mozilla") {
-                        &f
-                    } else {
-                        &c
-                    })?,
-                )?
-            } else if file.exists() {
-                std::fs::remove_file(file)?
-            }
+            let manifest = if folder.to_lowercase().contains("mozilla") {
+                &f
+            } else {
+                &c
+            };
+            local_registration(&file, &serde_json::to_vec_pretty(manifest)?, Some(on))?;
         }
     }
     Ok(())
 }
+#[cfg(test)]
+#[test]
+fn registrations_are_scoped_to_their_installer() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["worker.plist", "winarter.desktop", "bridge.json"] {
+        let file = dir.path().join("owned").join(name);
+        assert!(local_registration(&file, b"instance A", Some(true)).unwrap());
+        assert!(!local_registration(&file, b"instance B", None).unwrap());
+        assert!(local_registration(&file, b"instance B", Some(true)).is_err());
+        assert!(!local_registration(&file, b"instance B", Some(false)).unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), b"instance A");
+        std::fs::write(&file, b"customized").unwrap();
+        assert!(!local_registration(&file, b"instance A", Some(false)).unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), b"customized");
+        std::fs::write(&file, b"instance A").unwrap();
+        assert!(!local_registration(&file, b"instance A", Some(false)).unwrap());
+        assert!(!file.exists());
+    }
+}
+
 pub fn reveal(path: &Path) -> Result<()> {
     ensure!(path.is_dir(), "目录不存在");
     let launcher = if cfg!(windows) {

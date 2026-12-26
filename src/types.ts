@@ -52,14 +52,17 @@ export type Connection = {
   destinationPort?: number;
   gameApp?: string;
   gameName?: string;
+  gameInstance?: string;
   relayApp?: string;
   accelerator?: string;
 };
 export type GameSession = {
   name: string;
   app: string;
+  instance?: string;
   links: {
     network: "tcp" | "udp";
+    family?: number;
     gamePort: number;
     acceleratorPort: number;
   }[];
@@ -124,6 +127,7 @@ export type State = {
   conflicts: Conflict[];
   accelerators?: Accelerator[];
   gameLibrary?: LibraryGame[];
+  unresolvedGames?: string[];
   gameRoutes?: string[];
   gameError?: string;
 };
@@ -162,14 +166,19 @@ export const blank: State = {
   conflicts: [],
 };
 export const base = (s: string) => s.split(/[/\\]/).pop() || "";
-export const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+// The backend supplies the platform. Display searches can ignore case, but
+// executable identity, including a bare process name, is case sensitive on Linux.
+export const appKey = (app: string, platform?: string) =>
+  platform === "linux" ? app : app.toLowerCase();
+export const eq = (a: string, b: string, platform?: string) =>
+  appKey(a, platform) === appKey(b, platform);
 export const flowApp = (c: Connection) => c.gameApp || c.app;
-export const appMatch = (rule: string, value: string) =>
-  !rule || eq(rule, value) || eq(rule, base(value));
+export const appMatch = (rule: string, value: string, platform?: string) =>
+  !rule || eq(rule, /[\\/]/.test(rule) ? value : base(value), platform);
 export const hostMatch = (r: Rule, h: string) =>
   !r.domain || h === r.domain || (!r.exact && h.endsWith("." + r.domain));
-export const matches = (r: Rule, c: Connection) =>
-  !r.disabled && appMatch(r.app, c.app) && hostMatch(r, c.host);
+export const matches = (r: Rule, c: Connection, platform?: string) =>
+  !r.disabled && appMatch(r.app, c.app, platform) && hostMatch(r, c.host);
 export function fresh(domain = "", app = ""): Rule {
   return {
     id: crypto.randomUUID(),
@@ -199,11 +208,46 @@ export const title = (r: Rule) =>
   [r.domain, base(r.app)].filter(Boolean).join(" · ");
 // The first enabled app-only rule wins, in the same order as the compiled
 // policy. Site and site+process rules may change individual connections.
-export function appRule(rules: Rule[], path: string) {
+export function appRule(rules: Rule[], path: string, platform?: string) {
   if (!path) return;
   return rules.find(
-    (r) => !r.disabled && !r.domain && !!r.app && appMatch(r.app, path),
+    (r) =>
+      !r.disabled && !r.domain && !!r.app && appMatch(r.app, path, platform),
   );
+}
+// Keep the effective setting separate from the record that this row owns.
+// A disabled or shadowed path rule can be edited, but must not mask a
+// matching name rule. Never recycle the shared rule's ID for a path edit.
+export function appSettings(rules: Rule[], path: string, platform?: string) {
+  const active = appRule(rules, path, platform);
+  const key = appKey(path, platform);
+  const name = base(key);
+  let r: Rule | undefined, shared: Rule | undefined;
+  for (const rule of rules) {
+    if (rule.domain || !rule.app) continue;
+    const app = appKey(rule.app, platform);
+    if (app === key) {
+      if (!r || (r.disabled && !rule.disabled)) r = rule;
+    } else if (
+      app === name &&
+      (!shared || (shared.disabled && !rule.disabled))
+    ) {
+      shared = rule;
+    }
+  }
+  return { r, inherited: active !== r ? active : undefined, shared };
+}
+export function appDraft(path: string, own?: Rule, inherited?: Rule): Rule {
+  if (own) return own;
+  const draft = fresh("", path);
+  return inherited
+    ? {
+        ...draft,
+        action: inherited.action,
+        target: inherited.target,
+        backup: inherited.backup,
+      }
+    : draft;
 }
 export type Direction = "direct" | "proxy" | "unset" | "other";
 export function ruleDirection(r?: Rule): Direction {

@@ -17,6 +17,7 @@ pub(super) struct Scanner {
     library: Library,
     products: ProductCache,
     refreshed: Option<Instant>,
+    claims: super::LiveClaims,
 }
 #[derive(Debug)]
 struct Process {
@@ -29,6 +30,15 @@ struct Process {
 }
 
 impl Process {
+    fn session_key(&self, games: &[Self]) -> String {
+        let root = self.instance(games);
+        let started = games
+            .iter()
+            .find(|g| g.pid == root)
+            .map_or(self.started, |g| g.started);
+        format!("{root}-{started}")
+    }
+
     // Some games start a second, protected copy of their executable. The
     // launcher may own the local sockets while its child owns the UDP traffic.
     // Require a live parent chain, a unique installation and a known root path.
@@ -149,7 +159,7 @@ fn points_to(endpoint: SocketAddr, dst: SocketAddr) -> bool {
 // connection with both ports and the game executable to establish a pair.
 #[derive(Clone, Debug, Default)]
 pub(super) struct DatagramOwners {
-    game: HashMap<(u64, u16), (String, String)>,
+    game: HashMap<(u64, u16), (String, String, String)>,
     accelerator: HashMap<(u64, u16), usize>,
 }
 impl DatagramOwners {
@@ -176,14 +186,21 @@ impl DatagramOwners {
         for (key, owner) in owners {
             let Some(pid) = owner else { continue };
             if let Some(g) = games.iter().find(|g| g.pid == pid) {
-                known.game.insert(key, (g.app.clone(), g.name.clone()));
+                known
+                    .game
+                    .insert(key, (g.app.clone(), g.name.clone(), g.session_key(games)));
             } else if let Some(index) = boosters.iter().position(|b| b.pid == pid) {
                 known.accelerator.insert(key, index);
             }
         }
         known
     }
-    pub(super) fn attach(&self, devices: &mut [Accelerator], conns: &[serde_json::Value]) {
+    pub(super) fn attach(
+        &self,
+        devices: &mut [Accelerator],
+        conns: &[serde_json::Value],
+        claims: &super::Claims,
+    ) {
         if self.game.is_empty() || self.accelerator.is_empty() {
             return;
         }
@@ -199,10 +216,10 @@ impl DatagramOwners {
             ) else {
                 continue;
             };
-            let Some((path, name)) = self.game.get(&(family, src)) else {
+            let Some((path, name, instance)) = self.game.get(&(family, src)) else {
                 continue;
             };
-            if !same_process(path, app) {
+            if !same_process(path, app) || !super::belongs_to(claims, c, instance) {
                 continue;
             }
             let Some(device) = self
@@ -215,17 +232,19 @@ impl DatagramOwners {
             let index = device
                 .games
                 .iter()
-                .position(|g| same_process(&g.app, path))
+                .position(|g| g.instance == *instance && same_process(&g.app, path))
                 .unwrap_or_else(|| {
                     device.games.push(Game {
                         name: name.clone(),
                         app: path.clone(),
+                        instance: instance.clone(),
                         ..Default::default()
                     });
                     device.games.len() - 1
                 });
             let link = Link {
                 network: "udp",
+                family,
                 game_port: src,
                 accelerator_port: dst,
             };
@@ -271,6 +290,7 @@ fn relay_clients(s: &Snapshot, booster: &Process, games: &[Process]) -> Vec<Game
                 .1
                 .insert(Link {
                     network: "tcp",
+                    family: if peer.is_ipv4() { 4 } else { 6 },
                     game_port: t.local.port(),
                     accelerator_port: peer.port(),
                 });
@@ -281,6 +301,7 @@ fn relay_clients(s: &Snapshot, booster: &Process, games: &[Process]) -> Vec<Game
         .map(|(g, links)| Game {
             name: g.name.clone(),
             app: g.app.clone(),
+            instance: g.session_key(games),
             links: links.into_iter().take(64).collect(),
             ..Default::default()
         })
@@ -350,6 +371,7 @@ fn associate(
         result.games.push(Game {
             name: game.name.clone(),
             app: game.app.clone(),
+            instance: game.session_key(games),
             ..Default::default()
         });
     }
@@ -402,31 +424,16 @@ impl Scanner {
                 None
             };
             let mut d = associate(b, &s, &games, session, counts[&exe] > 1);
-            // A service executable is not necessarily the interactive client.
-            // Only an installed client of the same product may be launched.
-            let launcher = self
-                .library
-                .client(&b.app)
-                .or_else(|| self.library.engine(&b.app))
-                .or_else(|| {
-                    let mut candidates = self
-                        .library
-                        .clients
-                        .iter()
-                        .filter(|(_, name)| *name == b.name);
-                    let first = candidates.next()?;
-                    candidates.next().is_none().then_some(first)
-                });
-            if let Some((path, _)) = launcher {
-                d.launcher = path.clone();
+            // A product name identifies a family, not its installation.
+            if let Some(path) = self.library.launcher(&b.app) {
+                d.launcher = path.to_owned();
             }
             reports.push(d);
         }
         for (path, name) in &self.library.clients {
-            if reports
-                .iter()
-                .all(|p| !same_process(&p.app, path) && !path.eq_ignore_ascii_case(&p.launcher))
-            {
+            if reports.iter().all(|p| {
+                !p.app.eq_ignore_ascii_case(path) && !path.eq_ignore_ascii_case(&p.launcher)
+            }) {
                 reports.push(Accelerator {
                     name: name.clone(),
                     app: path.clone(),
@@ -456,6 +463,8 @@ impl Scanner {
         Report {
             accelerators: reports,
             games: library,
+            unresolved: self.library.unresolved.clone(),
+            claims: self.claims.clone(),
             udp: DatagramOwners::capture(&s, &games, &boosters),
         }
     }
@@ -619,6 +628,69 @@ mod tests {
             .ports
             .is_empty());
     }
+    #[test]
+    fn udp_uses_the_same_instance_as_tcp_and_never_transfers_stale_ports() {
+        let path = r"C:\Games\Pubg\TslGame.exe";
+        let mut games = [process(2, path), process(3, path)];
+        let boosters = [process(1, "UUEngine.exe")];
+        let mut snapshot = Snapshot::default();
+        pair(&mut snapshot, 2, 46002, 47001);
+        snapshot.udp.extend([
+            (2, "0.0.0.0:46002".parse().unwrap()),
+            (3, "0.0.0.0:46003".parse().unwrap()),
+            (1, "127.0.0.1:47001".parse().unwrap()),
+        ]);
+        let claims = super::super::LiveClaims::default();
+        let sample = |games: &[Process]| Report {
+            accelerators: vec![associate(&boosters[0], &snapshot, games, None, false)],
+            udp: DatagramOwners::capture(&snapshot, games, &boosters),
+            claims: claims.clone(),
+            ..Default::default()
+        };
+        let flow = |id: &str, network: &str, port: u16| {
+            serde_json::json!({
+                "id":id, "app":path, "network":network, "loopback":4,
+                "sourcePort":port, "destinationPort":47001
+            })
+        };
+        let input = [
+            flow("tcp", "tcp", 46002),
+            flow("one", "udp", 46002),
+            flow("two", "udp", 46003),
+        ];
+        let mut conns = input.clone();
+        let split = sample(&games).devices(&mut conns);
+        assert_eq!(split[0].games.len(), 2);
+        assert!(split[0].ambiguous);
+        assert_eq!(split[0].games[0].links.len(), 2);
+        assert_eq!(split[0].games[1].links.len(), 1);
+        assert_eq!(conns[0]["gameInstance"], "2-1");
+        assert_eq!(conns[1]["gameInstance"], "2-1");
+        assert_eq!(conns[2]["gameInstance"], "3-1");
+
+        // Same PID, path and ports after a restart. Keep the old connection
+        // unassigned until the controller reports a fresh connection ID.
+        games[1].started = 7;
+        let mut stale = input.clone();
+        let after_restart = sample(&games).devices(&mut stale);
+        assert_eq!(after_restart[0].games.len(), 1);
+        assert!(stale[2]["gameInstance"].is_null());
+        let mut fresh = input.clone();
+        fresh[2]["id"] = serde_json::json!("fresh");
+        sample(&games).devices(&mut fresh);
+        assert_eq!(fresh[2]["gameInstance"], "3-7");
+
+        // A verified child belongs to the same launch as its parent.
+        games[1].parent = Some(2);
+        let mut child = input;
+        child[2]["id"] = serde_json::json!("child");
+        let combined = sample(&games).devices(&mut child);
+        assert_eq!(combined[0].games.len(), 1);
+        assert!(!combined[0].ambiguous);
+        assert_eq!(combined[0].games[0].links.len(), 3);
+        assert_eq!(child[2]["gameInstance"], "2-1");
+    }
+
     #[test]
     fn maps_verified_tcp_and_udp_to_non_default_clients_only() {
         let clients = [process(1, "UUEngine.exe"), process(4, "Qiyou.exe")];

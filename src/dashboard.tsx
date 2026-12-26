@@ -10,9 +10,11 @@ import {
 } from "lucide-react";
 import { useApp, type Page } from "./store";
 import {
+  appDraft,
+  appKey,
+  appSettings,
   base,
   flowApp,
-  eq,
   fresh,
   label,
   observed,
@@ -109,7 +111,7 @@ function Dial({ i }: { i: number }) {
   );
 }
 export function Dashboard() {
-  const { state, navigate, edit, upsert } = useApp(),
+  const { state, navigate, edit, upsert, confirm } = useApp(),
     p = state.policy;
   const counts: [number, string, Page][] = [
     [
@@ -136,9 +138,10 @@ export function Dashboard() {
   const groups = new Map<string, Connection[]>();
   for (const c of state.connections)
     if (flowApp(c)) {
-      const arr = groups.get(flowApp(c)) || [];
+      const key = appKey(flowApp(c), state.platform);
+      const arr = groups.get(key) || [];
       arr.push(c);
-      groups.set(flowApp(c), arr);
+      groups.set(key, arr);
     }
   const recent = [...groups.entries()].slice(0, 4);
   return (
@@ -213,32 +216,53 @@ export function Dashboard() {
                 : "暂无可识别的联网进程"}
             </div>
           )}
-          {recent.map(([path, list]) => {
-            const r = p.rules.find(
-              (x) => !x.domain && (eq(x.app, path) || eq(x.app, base(path))),
+          {recent.map(([key, list]) => {
+            const path = flowApp(list[0]);
+            const { r: own, inherited } = appSettings(
+              p.rules,
+              path,
+              state.platform,
             );
+            const r = inherited || own;
             return (
-              <div className="row" key={path}>
+              <div className="row" key={key}>
                 <button
                   className="text"
+                  title={path}
                   onClick={() => navigate("应用管理", base(path))}
                 >
                   {base(path)}
                 </button>
                 <small>{observed(list)}</small>
                 <select
+                  title={
+                    inherited
+                      ? "继承自 " + inherited.app + "，更改只影响 " + path
+                      : path
+                  }
                   aria-label={base(path) + " 策略"}
                   value={r?.disabled ? "" : r?.action || ""}
                   onChange={(e) => {
                     const v = e.target.value;
-                    const rule = r || fresh("", path);
-                    if (v === "more") edit(rule);
-                    else
+                    const rule = own || fresh("", path);
+                    const apply = () =>
                       upsert({
                         ...rule,
                         action: v as "proxy" | "direct" | "follow",
+                        target: "",
                         disabled: false,
                       });
+                    if (v === "more") edit(appDraft(path, own, inherited));
+                    else if (path === base(path))
+                      confirm(
+                        "设置全部同名程序？",
+                        "未识别安装目录。此操作会影响所有名为 " +
+                          path +
+                          " 的程序。",
+                        "设置全部同名程序",
+                        apply,
+                      );
+                    else apply();
                   }}
                 >
                   <option disabled value="">

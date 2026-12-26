@@ -100,8 +100,8 @@ function GameCard({
   const forwarded = gameTraffic(state.connections, d, g);
   const wrongClient =
     !!r?.accelerator &&
-    !sameApp(r.accelerator, clientPath(d)) &&
-    !sameApp(r.accelerator, d.app);
+    !eq(r.accelerator, clientPath(d)) &&
+    !eq(r.accelerator, d.app);
   const ambiguous =
     d.ambiguous ||
     (state.accelerators || []).filter(
@@ -178,7 +178,10 @@ function GameCard({
           <h2>
             {g.name} · {d.name}
           </h2>
-          <small title={g.app}>{base(g.app)}</small>
+          <small title={g.app}>
+            {base(g.app)}
+            {g.instance && d.ambiguous && " · PID " + g.instance.split("-")[0]}
+          </small>
         </div>
         <button
           className="link push"
@@ -200,7 +203,14 @@ function GameCard({
           {g.links.slice(0, 3).map((l) => (
             <div
               className="pair"
-              key={l.network + l.gamePort + "-" + l.acceleratorPort}
+              key={
+                l.network +
+                l.family +
+                "-" +
+                l.gamePort +
+                "-" +
+                l.acceleratorPort
+              }
             >
               <b>{l.network.toUpperCase()}</b>
               {l.gamePort}
@@ -212,7 +222,16 @@ function GameCard({
             <details>
               <summary>另有 {g.links.length - 3} 条转接</summary>
               {g.links.slice(3).map((l) => (
-                <p key={l.network + l.gamePort + "-" + l.acceleratorPort}>
+                <p
+                  key={
+                    l.network +
+                    l.family +
+                    "-" +
+                    l.gamePort +
+                    "-" +
+                    l.acceleratorPort
+                  }
+                >
                   {l.network.toUpperCase()} {l.gamePort} → {l.acceleratorPort}
                 </p>
               ))}
@@ -402,16 +421,18 @@ export function Games() {
         ) ||
         clients.some((d) => gameText(d).includes(q))),
   );
+  // Search controls visibility only. The old worker needs all sibling
+  // sessions to attribute a connection to a unique local port pair.
   const list = all
     .map((d) => ({
-      ...d,
-      games: d.games.filter(
+      device: d,
+      visible: d.games.filter(
         (g) =>
           (!selected || library.some((x) => sameApp(x.app, g.app))) &&
           gameText(d, g).includes(q),
       ),
     }))
-    .filter((d) => gameText(d).includes(q) || d.games.length);
+    .filter(({ visible }) => visible.length);
   const count = all.reduce((n, d) => n + d.games.length, 0);
   const running = all.some((d) => d.running);
   function updateLibrary(add: boolean) {
@@ -486,6 +507,12 @@ export function Games() {
           端口同步异常 · {state.gameError}
         </div>
       )}
+      {!!state.unresolvedGames?.length && (
+        <div className="note" role="status">
+          Epic 清单只提供了辅助程序。请用「添加游戏」选择主程序。
+          <span>{state.unresolvedGames.join("、")}</span>
+        </div>
+      )}
       {clients.length > 0 && (
         <div className="flex wrap installedClients">
           {clients.map((d) => (
@@ -524,20 +551,18 @@ export function Games() {
           {q && <button onClick={() => navigate("游戏加速")}>清除搜索</button>}
         </section>
       )}
-      {list
-        .filter((d) => d.games.length)
-        .map((d, i) => (
-          <section className="gameDevice" key={d.app + i}>
-            {d.ambiguous && (
-              <p className="note">
-                多个游戏或加速进程同时使用这条线路。仅列出可核对的本机端口，未分配共享节点流量。
-              </p>
-            )}
-            {d.games.map((g, i) => (
-              <GameCard key={g.app + i} device={d} game={g} />
-            ))}
-          </section>
-        ))}
+      {list.map(({ device: d, visible }, i) => (
+        <section className="gameDevice" key={d.app + i}>
+          {d.ambiguous && (
+            <p className="note">
+              多个游戏或加速进程同时使用这条线路。仅列出可核对的本机端口，未分配共享节点流量。
+            </p>
+          )}
+          {visible.map((g, i) => (
+            <GameCard key={g.instance || g.app + i} device={d} game={g} />
+          ))}
+        </section>
+      ))}
       {count > 0 && (
         <p className="muted gameFoot">
           本地转接按进程和端口核对。仅在能确认对应游戏时同步节点端口。“配置值”表示尚未观测到该目标连接。

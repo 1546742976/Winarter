@@ -1,16 +1,24 @@
-## Winarter 0.1.11 · 版本更新
+## Winarter 0.1.12 · 断线保护和分流恢复
 
-Windows 的「安全保护」和「应用管理」新增守护脚本快捷按钮。脚本停止时可一键开启，运行时可一键重启。保留原来的登录自启设置和代理规则。
+本版修复 [28 项问题](https://github.com/1546742976/Winarter/blob/v0.1.12/docs/regressions-0.1.12.md)。
+
+- **升级保护**。安装前先确认 WinarterGuard 待命，正在拦截、状态无法确认或后台拒绝退出时，保留原程序。服务回执按账户和规则版本核对，并提前报告无法覆盖的应用。
+- **分流恢复**。接入、修改或解除时意外关机，重启后会核对脚本和内核。外部修改、超限脚本或未生效的规则不会被当作成功保存。负载均衡组没有可用节点时按备用策略处理。
+- **直连与游戏**。切换 TUN、退出内核或关闭进程匹配时清理过期的端口规则。修复嵌套订阅选路、同名加速器误绑定、Epic 辅助程序误识别和多开流量重复计算。
+- **应用和浏览器**。同名程序按安装目录区分，网站例外默认包含子域名。扩展通信超时自动重连，已忽略的冲突不再妨碍无关编辑。清空的访问记录不会因短暂断线重新写回。
+- **后台与发布**。MCP 区分后台忙和已停止。已安装的 Guard 和 MCP 随 Windows 客户端更新。新安装仍由用户选择是否启用这两个组件。
+
+升级后，已手动加载的浏览器扩展需要在浏览器的扩展管理页重新加载，已打开的 MCP 会话重新连接后使用新版。
 
 ### 下载
 
 | 系统 | 安装包 |
 | --- | --- |
-| Windows x64 | `Winarter-0.1.11-windows-x64.exe` |
-| Debian / Ubuntu x64 | `Winarter-0.1.11-linux-x64.deb` |
-| Fedora 等 x64 | `Winarter-0.1.11-linux-x64.rpm` |
-| Linux x64 便携 | `Winarter-0.1.11-linux-x64.AppImage` |
-| macOS Intel 和 Apple 芯片通用 | `Winarter-0.1.11-macos-universal.dmg` |
+| Windows x64 | `Winarter-0.1.12-windows-x64.exe` |
+| Debian / Ubuntu x64 | `Winarter-0.1.12-linux-x64.deb` |
+| Fedora 等 x64 | `Winarter-0.1.12-linux-x64.rpm` |
+| Linux x64 便携 | `Winarter-0.1.12-linux-x64.AppImage` |
+| macOS Intel 和 Apple 芯片通用 | `Winarter-0.1.12-macos-universal.dmg` |
 
 请用 `SHA256SUMS.txt` 核对下载内容。Windows 为主平台，Linux 和 macOS 为预览版。Windows 未使用商业证书签名，Mac 使用本地签名且未经过 Apple 公证。
 
@@ -24,4 +32,4 @@ Windows 的「安全保护」和「应用管理」新增守护脚本快捷按钮
 
 **保护范围有限。** Windows 需要另行授权安装保护服务，系统保护针对按完整路径设置的应用。域名拦截依赖已授权的扩展，无法覆盖已有连接与故障检测前的请求。Chromium 和 Firefox 提供本机加载版，Safari 扩展为测试预览，启用受签名和系统限制。
 
-[首次接入、浏览器配置与卸载恢复](https://github.com/1546742976/Winarter/blob/v0.1.11/docs/guide.md) · [查看界面和项目说明](https://github.com/1546742976/Winarter/tree/v0.1.11)
+[首次接入、浏览器配置与卸载恢复](https://github.com/1546742976/Winarter/blob/v0.1.12/docs/guide.md) · [查看界面和项目说明](https://github.com/1546742976/Winarter/tree/v0.1.12)

@@ -1,4 +1,4 @@
-use crate::rules::{basename, domain};
+use crate::rules::{app_key, basename, domain};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -17,6 +17,37 @@ pub struct App {
     pub install_root: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory_created_ms: Option<u64>,
+}
+
+// Run once in the native messaging host. Only a live parent can identify an
+// installation. Do not search the process list for a similar browser name.
+pub(crate) fn native_browser_path() -> Option<String> {
+    let mut sys = System::new();
+    let mut pid = sysinfo::get_current_pid().ok()?;
+    let mut child_started = u64::MAX;
+    for depth in 0..=2 {
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+        );
+        let process = sys.process(pid)?;
+        if process.start_time() > child_started {
+            return None;
+        }
+        if depth > 0 {
+            let path = process.exe()?.to_str()?;
+            // Chromium on Windows can use cmd.exe as a single intermediary.
+            if !(cfg!(windows) && depth == 1 && basename(path).eq_ignore_ascii_case("cmd.exe")) {
+                return std::path::Path::new(path)
+                    .is_absolute()
+                    .then(|| path.to_owned());
+            }
+        }
+        child_started = process.start_time();
+        pid = process.parent()?;
+    }
+    None
 }
 
 // Use the date explicitly recorded by the installer. File timestamps also
@@ -359,7 +390,7 @@ fn installed() -> HashMap<String, App> {
             if path.is_file() {
                 let s = path.to_string_lossy().to_string();
                 m.insert(
-                    s.to_lowercase(),
+                    app_key(&s),
                     App {
                         name,
                         path: s,
@@ -373,6 +404,15 @@ fn installed() -> HashMap<String, App> {
         }
     }
     m
+}
+fn mark_running(apps: &mut HashMap<String, App>, path: String, online: bool) {
+    let a = apps.entry(app_key(&path)).or_insert_with(|| App {
+        name: basename(&path).to_owned(),
+        path,
+        ..App::default()
+    });
+    a.running = true;
+    a.online |= online;
 }
 pub fn discover() -> Vec<App> {
     let mut apps = installed();
@@ -389,16 +429,7 @@ pub fn discover() -> Vec<App> {
         if path.is_empty() {
             continue;
         }
-        let a = apps.entry(path.to_lowercase()).or_insert_with(|| App {
-            name: basename(&path).to_owned(),
-            path,
-            running: true,
-            online: false,
-            installed: false,
-            ..App::default()
-        });
-        a.running = true;
-        a.online |= active.contains(&pid.as_u32());
+        mark_running(&mut apps, path, active.contains(&pid.as_u32()));
     }
     let mut list: Vec<App> = apps.into_values().collect();
     list.sort_by_key(|a| (!a.online, !a.running, !a.installed, a.name.to_lowercase()));
@@ -469,6 +500,58 @@ pub fn connections(v: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_entries_preserve_both_files_on_case_sensitive_linux() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let mut paths = HashSet::new();
+        for name in ["Foo", "foo"] {
+            let path = root.path().join(name);
+            fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            let desktop = root.path().join(format!("{name}.desktop"));
+            fs::write(
+                &desktop,
+                format!(
+                    "[Desktop Entry]\nType=Application\nName={name}\nExec=\"{}\"\n",
+                    path.display()
+                ),
+            )
+            .unwrap();
+            let (resolved, title) = linux_app(&desktop).unwrap();
+            assert_eq!(title, name);
+            paths.insert(app_key(resolved.to_str().unwrap()));
+        }
+        assert_eq!(paths.len(), 2);
+    }
+
+    #[test]
+    fn process_identity_follows_platform_case_sensitivity() {
+        let mut apps = HashMap::new();
+        for path in ["/opt/Demo/Foo", "/opt/Demo/foo"] {
+            apps.insert(
+                app_key(path),
+                App {
+                    path: path.into(),
+                    installed: true,
+                    ..App::default()
+                },
+            );
+        }
+        mark_running(&mut apps, "/opt/Demo/Foo".into(), true);
+        mark_running(&mut apps, "/opt/Demo/Foo".into(), false);
+        assert!(apps[&app_key("/opt/Demo/Foo")].online);
+        if cfg!(target_os = "linux") {
+            assert_eq!(apps.len(), 2);
+            assert!(!apps["/opt/Demo/foo"].running);
+            assert!(!apps["/opt/Demo/foo"].online);
+        } else {
+            assert_eq!(apps.len(), 1);
+            assert!(apps[&app_key("/opt/Demo/foo")].running);
+        }
+    }
 
     #[test]
     fn installer_dates_are_calendar_dates_not_ambiguous_times() {

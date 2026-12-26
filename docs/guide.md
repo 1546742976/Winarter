@@ -8,9 +8,9 @@
 
 | 系统 | 命令 |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\Winarter-0.1.11-windows-x64.exe -Algorithm SHA256` |
-| macOS 终端 | `shasum -a 256 Winarter-0.1.11-macos-universal.dmg` |
-| Linux 终端 | `sha256sum Winarter-0.1.11-linux-x64.AppImage` |
+| Windows PowerShell | `Get-FileHash .\Winarter-0.1.12-windows-x64.exe -Algorithm SHA256` |
+| macOS 终端 | `shasum -a 256 Winarter-0.1.12-macos-universal.dmg` |
+| Linux 终端 | `sha256sum Winarter-0.1.12-linux-x64.AppImage` |
 
 校验值用于核对下载内容。如果系统安全策略禁止安装未签名或未公证的应用，请使用组织允许的安装方式。
 
@@ -159,7 +159,7 @@ MCP 是内置的可选组件。全新安装 Winarter 时不会安装独立连接
 
 1. 打开「设置 → MCP 服务」，点「安装 MCP 服务」。Winarter 会从本机安装独立连接器，自动握手并调用四个工具。匹配和分类使用本地测试域名，不会访问网站。以后也可点「检测 MCP 连接」复查。
 2. 展开「连接 Codex 或其他 MCP 客户端」，选 TOML 或 JSON，复制并合并到客户端配置。已有 `winarter` 条目时，把原来的主程序路径或带版本号的旧路径换成这里的固定路径，保留 `--mcp` 参数和其他服务。只需配置一次。
-3. 让客户端重新连接并调用 `winarter_status`。确认 `version` 与 Winarter 一致。`running: true` 代表后台可用，`online`、`linked`、`applied` 分别表示内核在线、已经接入和规则已加载。
+3. 让客户端重新连接并调用 `winarter_status`。确认 `version` 与 Winarter 一致。`worker` 为 `ready` 时，`online`、`linked`、`applied` 分别表示内核在线、已经接入和规则已加载。`busy` 表示后台正忙，请稍后再查。`stopped` 表示已停止，`unknown` 表示暂时无法确认。
 
 Windows 用户也可以在安装组件后用 PowerShell 注册到 Codex。
 
@@ -219,6 +219,8 @@ Windows 安装包会同步更新已安装的保护服务，首次安装服务仍
 2. 打开浏览器的扩展管理页面，例如 Chrome 的 `chrome://extensions` 或 Edge 的 `edge://extensions`。打开开发者模式，选择「加载已解压的扩展」，选刚才目录下的 `chromium`。
 3. 在普通 HTTP(S) 网页点击工具栏的 Winarter 图标。可直接切换代理、直连、跟随原规则，也能选节点、备用策略、范围或取消设置。若浏览器识别有误，在「更多选项」手动指定。
 4. 「共享普通标签页域名给桌面端」为自愿开启。授权后，在桌面「网站管理 → 打开的标签页」勾选需要的网站，批量设为代理或直连。已单独设置的网站会跳过。取消授权后停止共享。
+
+有多套同名浏览器时，扩展可选择「当前安装目录」或「全部同名浏览器」。没有确认路径时只使用全局和进程名规则，路径例外在桌面端核对。通信长时间无响应时扩展会重新连接。
 
 扩展使用[浏览器提供的本机通信](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)。浏览器管理策略、扩展 ID 变化、原生主机注册路径和不同浏览器版本都可能影响可用性。AppImage 更换位置后请重新注册通信。
 

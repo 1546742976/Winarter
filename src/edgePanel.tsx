@@ -158,7 +158,7 @@ export function EdgePanel({ merge }: { merge: boolean }) {
                   (group === active ? " selected" : "")
                 }
                 onClick={() => select(first.key)}
-                title={first.domain}
+                title={first.domain + " · " + first.app}
               >
                 <span className="edgeName">
                   {tab ? <AppWindow size={18} /> : <Network size={17} />}
@@ -209,10 +209,10 @@ function EdgeDetail({
 }) {
   const { state, edit, remove, save, busy } = useApp();
   const { policy } = state;
-  const own = edgeOwn(policy.rules, item);
+  const own = edgeOwn(policy.rules, item, state.platform);
   const hit = policy.rules.find((r) => r.id === item.ruleId);
   function set(action: "direct" | "proxy") {
-    const next = edgeOverride(policy.rules, item, action);
+    const next = edgeOverride(policy.rules, item, action, state.platform);
     const rules = own
       ? policy.rules.map((r) => (r.id === own.id ? next : r))
       : [next, ...policy.rules];
@@ -261,7 +261,12 @@ function EdgeDetail({
         )}
       </dl>
       <hr />
-      <p title={item.app}>仅在 Edge 设置此域名</p>
+      <p>仅在 Edge 设置此域名</p>
+      <p className="path">
+        {item.app === state.edge?.exe
+          ? "未确认安装目录，按同名 Edge 进程匹配。"
+          : item.app}
+      </p>
       <div className="segments">
         {(["direct", "proxy"] as const).map((action) => (
           <button

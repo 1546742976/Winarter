@@ -1,7 +1,9 @@
 import {
   appMatch,
-  appRule,
+  appKey,
+  appSettings,
   base,
+  eq,
   hostMatch,
   flowApp,
   type AppInfo,
@@ -19,6 +21,7 @@ export type Row = {
   domain: string;
   r?: Rule;
   inherited?: Rule;
+  shared?: Rule;
   list: Connection[];
   installDate?: string;
   estimated?: boolean;
@@ -41,9 +44,12 @@ export const sortOptions = {
 };
 export type Sort = keyof typeof sortOptions;
 
-type Data = Pick<State, "policy" | "tabs" | "history" | "connections">;
+type Data = Pick<
+  State,
+  "policy" | "tabs" | "history" | "connections" | "platform"
+>;
 
-export function siteIndex(rules: Rule[]) {
+export function siteIndex(rules: Rule[], platform?: string) {
   const web = rules.filter((r) => r.domain);
   const byDomain = new Map<string, Rule[]>();
   const priorities = new Map<Rule, number>();
@@ -68,13 +74,13 @@ export function siteIndex(rules: Rule[]) {
     return list;
   }
   function match(host: string, app = "") {
-    return ancestors(host).find((r) => appMatch(r.app, app));
+    return ancestors(host).find((r) => appMatch(r.app, app, platform));
   }
   function own(host: string, app = "") {
     const rules = byDomain.get(host) || [];
     return (
-      rules.find((r) => r.app === app && !r.disabled) ||
-      rules.find((r) => r.app === app)
+      rules.find((r) => eq(r.app, app, platform) && !r.disabled) ||
+      rules.find((r) => eq(r.app, app, platform))
     );
   }
   return { web, match, own };
@@ -82,7 +88,7 @@ export function siteIndex(rules: Rule[]) {
 
 export function websiteRows(state: Data, tab: number, input: string): Row[] {
   const query = siteQuery(input);
-  const { web, match, own } = siteIndex(state.policy.rules);
+  const { web, match, own } = siteIndex(state.policy.rules, state.platform);
   const flows = new Map<string, Connection[]>();
   const observed = new Map<string, Rule | undefined>();
   for (const c of state.connections) {
@@ -152,8 +158,6 @@ export function websiteRows(state: Data, tab: number, input: string): Row[] {
   return result;
 }
 
-const fold = (path: string) =>
-  path.toLowerCase().replace(/\\/g, "/").replace(/\/+$/, "");
 const dirname = (path: string) =>
   path.slice(0, Math.max(0, path.lastIndexOf("/")));
 const productFolder = (folder: string) =>
@@ -176,7 +180,6 @@ function safeRoot(path: string) {
 }
 function stem(path: string) {
   return base(path)
-    .toLowerCase()
     .replace(/\.exe$/i, "")
     .replace(
       /[\s._-]*(?:service|helper|agent|updater?|launcher|renderer|crashpad_handler|crashreporter|webhelper|daemon|server|broker|tray|host)(?:64|32)?$/i,
@@ -201,7 +204,9 @@ function directoryDate(app: AppInfo) {
     String(d.getDate()).padStart(2, "0")
   );
 }
-function identity(apps: AppInfo[], estimates: boolean) {
+function identity(apps: AppInfo[], estimates: boolean, platform?: string) {
+  const fold = (path: string) =>
+    appKey(path, platform).replace(/\\/g, "/").replace(/\/+$/, "");
   // Folder ownership is a display hint only. Never merge rules by executable
   // name across independent installs, or assume a generic runtime has one owner.
   const owners = new Map<string, AppInfo | null>();
@@ -224,7 +229,10 @@ function identity(apps: AppInfo[], estimates: boolean) {
     const before = owners.get(root);
     if (before === undefined || (before && fold(before.path) === path))
       owners.set(root, a);
-    else if (before && before.name.toLowerCase() !== a.name.toLowerCase())
+    else if (
+      before &&
+      (platform === "linux" || !eq(before.name, a.name, platform))
+    )
       owners.set(root, null);
   }
   return (file: string) => {
@@ -278,12 +286,13 @@ export function applicationRows(
 ): Row[] {
   const q = input.trim().toLowerCase();
   const rules = state.policy.rules.filter((r) => r.app && !r.domain);
-  const products = identity(apps, estimates);
+  const products = identity(apps, estimates, state.platform);
+  const key = (s: string) => appKey(s, state.platform);
   const names = new Map<string, string>();
   const known = new Set<string>();
   for (const a of apps) {
-    const n = base(a.path).toLowerCase(),
-      p = a.path.toLowerCase();
+    const n = key(base(a.path)),
+      p = key(a.path);
     names.set(n, names.has(n) ? "" : p);
     known.add(p);
     known.add(n);
@@ -292,7 +301,7 @@ export function applicationRows(
   for (const c of state.connections) {
     const owner = flowApp(c);
     if (!owner) continue;
-    const k = names.get(owner.toLowerCase()) || owner.toLowerCase();
+    const k = names.get(key(owner)) || key(owner);
     const list = groups.get(k) || [];
     list.push(c);
     groups.set(k, list);
@@ -304,14 +313,13 @@ export function applicationRows(
       ![name, path, props.familyName || ""].join(" ").toLowerCase().includes(q)
     )
       return;
-    const list = groups.get(path.toLowerCase()) || [];
-    const r =
-      rule || appRule(rules, path) || rules.find((x) => appMatch(x.app, path));
+    const list = groups.get(key(path)) || [];
+    const { r, inherited, shared } = appSettings(rules, path, state.platform);
     const online = info?.online || !!list.length;
     if (
       (tab === 1 && !info?.running) ||
       (tab === 2 && !online) ||
-      (tab === 3 && !r) ||
+      (tab === 3 && !r && !shared) ||
       (tab === 4 && !info?.installed)
     )
       return;
@@ -330,6 +338,8 @@ export function applicationRows(
       app: path,
       domain: "",
       r,
+      inherited,
+      shared,
       list,
       ...props,
       installDate: info?.installDate || props.installDate,
@@ -337,7 +347,7 @@ export function applicationRows(
     });
   }
   for (const a of apps) add(a.path, a.name, a);
-  const seen = new Set(apps.map((a) => a.path.toLowerCase()));
+  const seen = new Set(apps.map((a) => key(a.path)));
   for (const [p, list] of groups) {
     if (seen.has(p)) continue;
     known.add(p);
@@ -345,7 +355,10 @@ export function applicationRows(
     add(flowApp(list[0]), list[0].gameName || base(flowApp(list[0])));
   }
   for (const r of rules)
-    if (!known.has(r.app.toLowerCase())) add(r.app, base(r.app), undefined, r);
+    if (!known.has(key(r.app))) {
+      add(r.app, base(r.app), undefined, r);
+      known.add(key(r.app));
+    }
   return rows;
 }
 
@@ -402,7 +415,7 @@ export function missingPaths(members: Row[]) {
   return [
     ...new Set(
       members
-        .filter((x) => !x.r && !x.domain && /[\\/]/.test(x.app))
+        .filter((x) => !x.r && !x.shared && !x.domain && /[\\/]/.test(x.app))
         .map((x) => x.app),
     ),
   ];

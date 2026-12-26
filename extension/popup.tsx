@@ -8,6 +8,9 @@ type Info = {
   applied: boolean;
   rev: number;
   exe: string;
+  browserPath?: string | null;
+  pathLimited?: boolean;
+  conflict?: boolean;
   rule: Rule | null;
   editable: Rule | null;
   actual: string[][];
@@ -22,10 +25,12 @@ function Popup() {
     [access, setAccess] = useState(false),
     [code, setCode] = useState(""),
     [pending, setPending] = useState(false),
+    [conflict, setConflict] = useState<{ kind: string; change: Rule }>(),
     [rule, setRule] = useState<Rule>(() => fresh()),
     [browser, choose] = useState("");
-  async function send(kind: string, patch?: Partial<Rule>) {
+  async function send(kind: string, patch?: Partial<Rule>, ignore = false) {
     setPending(true);
+    setConflict(undefined);
     notify("");
     try {
       const [tab] = await web.tabs.query({
@@ -40,12 +45,15 @@ function Popup() {
         if (kind !== "get" && domain !== info?.site)
           throw Error("标签已变化，请重新打开扩展。");
       }
+      const change = { ...rule, ...patch, domain, disabled: false };
       const data: Info = await web.runtime.sendMessage({
         kind,
         domain,
         rev: info?.rev,
-        rule: { ...rule, ...patch, domain, disabled: false },
+        rule: change,
+        ignore,
       });
+      if (data?.conflict) setConflict({ kind, change });
       if (data?.error) throw Error(data.error);
       if (kind === "open" || kind === "clear") {
         notify(
@@ -62,10 +70,13 @@ function Popup() {
             ? {
                 ...data.rule,
                 id: crypto.randomUUID(),
-                app: data.rule.app ? data.exe : "",
+                app: data.rule.app,
                 domain,
               }
-            : fresh(domain, data.rule?.automatic ? data.exe : "")),
+            : fresh(
+                domain,
+                data.rule?.automatic ? data.browserPath || data.exe : "",
+              )),
       );
       if (kind !== "get")
         notify(
@@ -127,7 +138,7 @@ function Popup() {
           </div>
         </div>
       )}
-      {info && (
+      {info && !conflict && (
         <>
           <p>
             命中策略　{info.rule ? label(info.rule) : "Clash 原规则"}{" "}
@@ -137,6 +148,11 @@ function Popup() {
               : ""}
           </p>
           <p>实际连接　{info.actual[0]?.join(" ← ") || "未观察到"}</p>
+          {info.pathLimited && (
+            <p>
+              未确认安装目录。只显示和保护全局及同名浏览器规则，路径例外请在桌面端核对。
+            </p>
+          )}
           {!!info.warnings && (
             <p>有 {info.warnings} 条规则使用备用策略，请在桌面端查看。</p>
           )}
@@ -163,10 +179,17 @@ function Popup() {
               onChange={(e) => setRule({ ...rule, app: e.target.value })}
             >
               <option value="">所有应用</option>
-              <option value={info.exe}>当前浏览器 · {info.exe}</option>
-              {rule.app && rule.app !== info.exe && (
-                <option value={rule.app}>{base(rule.app)}</option>
+              <option value={info.exe}>全部同名浏览器 · {info.exe}</option>
+              {info.browserPath && (
+                <option value={info.browserPath}>
+                  当前安装目录 · {info.browserPath}
+                </option>
               )}
+              {rule.app &&
+                rule.app !== info.exe &&
+                rule.app !== info.browserPath && (
+                  <option value={rule.app}>{base(rule.app)}</option>
+                )}
             </select>
           </label>
           <label>
@@ -219,6 +242,21 @@ function Popup() {
         </>
       )}
       {status && <div role="status">{status}</div>}
+      {conflict && (
+        <div className="buttons">
+          <button
+            onClick={() => {
+              setConflict(undefined);
+              notify("");
+            }}
+          >
+            取消
+          </button>
+          <button onClick={() => send(conflict.kind, conflict.change, true)}>
+            忽略并保存
+          </button>
+        </div>
+      )}
       <footer>
         <label>
           <input
@@ -258,6 +296,7 @@ function Popup() {
                 {[
                   "",
                   "chrome",
+                  "chromium",
                   "edge",
                   "firefox",
                   "brave",

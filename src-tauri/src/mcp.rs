@@ -88,10 +88,20 @@ fn summary(saved: &Saved) -> Value {
 }
 
 fn status() -> Value {
-    let Ok(s) = broker::monitor_state() else {
-        return json!({"version":VERSION,"running":false});
+    use broker::Monitor;
+    let s = match broker::monitor_state() {
+        Monitor::Ready(s) => s,
+        Monitor::Stopped => {
+            return json!({"version":VERSION,"running":false,"worker":"stopped","online":null})
+        }
+        Monitor::Busy => {
+            return json!({"version":VERSION,"running":true,"worker":"busy","online":null})
+        }
+        Monitor::Unknown => {
+            return json!({"version":VERSION,"running":null,"worker":"unknown","online":null})
+        }
     };
-    json!({"version":VERSION,"running":true,"revision":s["rev"].as_u64(),
+    json!({"version":VERSION,"running":true,"worker":"ready","revision":s["rev"].as_u64(),
         "online":s["online"].as_bool(),"linked":s["linked"].as_bool(),"applied":s["applied"].as_bool(),
         "processMatching":s["processOff"].as_bool().map(|off|!off)})
 }
@@ -378,11 +388,20 @@ pub(crate) fn check(command: &std::path::Path) -> Result<Value> {
     let status = &messages[2]["result"]["structuredContent"];
     ensure!(
         status["version"] == VERSION
-            && status["running"].is_boolean()
+            && match status["worker"].as_str() {
+                Some("ready") => status["running"] == true && status["online"].is_boolean(),
+                Some("busy") => status["running"] == true && status["online"].is_null(),
+                Some("stopped") => status["running"] == false,
+                Some("unknown") => status["running"].is_null(),
+                _ => false,
+            }
             && messages[3]["result"]["structuredContent"]["total"].is_u64()
             && messages[4]["result"]["structuredContent"]["direction"].is_string()
             && messages[5]["result"]["structuredContent"]["directions"][0].is_string(),
         "MCP 查询结果不完整"
     );
-    Ok(json!({"version":VERSION,"count":NAMES.len(),"running":status["running"]}))
+    Ok(
+        json!({"version":VERSION,"count":NAMES.len(),"running":status["running"],
+        "worker":status["worker"],"online":status["online"]}),
+    )
 }

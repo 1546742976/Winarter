@@ -1,6 +1,7 @@
 import { siteRoot, siteMatches, siteQuery } from "./sites";
 import {
   connectionDirection,
+  appKey,
   eq,
   fresh,
   type Connection,
@@ -34,7 +35,7 @@ function include(item: EdgeItem, filter: EdgeFilter) {
 }
 
 export function edgeGroups(
-  state: Pick<State, "edge" | "connections">,
+  state: Pick<State, "edge" | "connections" | "platform">,
   search: string,
   filter: EdgeFilter,
   tabsOnly: boolean,
@@ -42,7 +43,7 @@ export function edgeGroups(
 ) {
   const flows = new Map<string, Connection[]>();
   const key = (domain: string, app: string) =>
-    JSON.stringify([domain, app.toLowerCase()]);
+    JSON.stringify([domain, appKey(app, state.platform)]);
   for (const c of state.connections) {
     if (!c.host || !c.app) continue;
     const id = key(c.host, c.app);
@@ -85,21 +86,18 @@ export function edgeGroups(
 
 // A quick change belongs only to this installation and host. Never rewrite
 // the Edge default, a parent domain or an all-applications rule in place.
-export function edgeOwn(rules: Rule[], item: EdgeSite) {
+export function edgeOwn(rules: Rule[], item: EdgeSite, platform?: string) {
   return rules.find(
-    (r) => !r.disabled && eq(r.app, item.app) && r.domain === item.domain,
+    (r) =>
+      !r.disabled && eq(r.app, item.app, platform) && r.domain === item.domain,
   );
 }
 export function edgeOverride(
   rules: Rule[],
   item: EdgeSite,
   action: "direct" | "proxy",
+  platform?: string,
 ) {
-  const own = edgeOwn(rules, item);
-  const matched = item.ruleId && rules.find((r) => r.id === item.ruleId);
-  const rule = own ?? {
-    ...fresh(item.domain, item.app),
-    exact: !!matched && matched.exact,
-  };
+  const rule = edgeOwn(rules, item, platform) ?? fresh(item.domain, item.app);
   return { ...rule, action, disabled: false, target: "", backup: "" };
 }

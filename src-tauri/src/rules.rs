@@ -1,7 +1,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 pub(crate) mod edge;
 
 pub const KEY: &str = "winarter-v1";
@@ -118,6 +118,20 @@ pub fn domain(input: &str) -> Result<String> {
     );
     Ok(h)
 }
+// A built-in action cannot act as a user-selected proxy or a fallback.
+// This list is also embedded in the per-subscription JavaScript.
+pub(crate) const RESERVED: &[&str] = &[
+    "DIRECT",
+    "GLOBAL",
+    "COMPATIBLE",
+    "PASS",
+    "PASS-RULE",
+    "REJECT",
+    "REJECT-DROP",
+];
+pub(crate) fn proxy_name(s: &str) -> bool {
+    !s.is_empty() && safe(s) && !RESERVED.contains(&s)
+}
 pub fn safe(s: &str) -> bool {
     s.len() <= 1024 && s.trim() == s && !s.chars().any(|c| c.is_control() || c == ',')
 }
@@ -141,9 +155,30 @@ pub(crate) fn valid_app(s: &str) -> bool {
     }
     depth == 0
 }
-fn app_covers(p: &str, v: &str) -> bool {
-    p.is_empty()
-        || (!v.is_empty() && (p.eq_ignore_ascii_case(v) || p.eq_ignore_ascii_case(basename(v))))
+pub(crate) fn app_key(value: &str) -> String {
+    if cfg!(target_os = "linux") {
+        value.to_owned()
+    } else {
+        value.to_lowercase()
+    }
+}
+pub(crate) fn same_app(a: &str, b: &str) -> bool {
+    if cfg!(target_os = "linux") {
+        a == b
+    } else if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        app_key(a) == app_key(b)
+    }
+}
+pub(crate) fn app_covers(p: &str, v: &str) -> bool {
+    if p.is_empty() {
+        true
+    } else if p.contains(['\\', '/']) {
+        same_app(p, v)
+    } else {
+        same_app(p, basename(v))
+    }
 }
 fn host_covers(p: &str, h: &str, exact: bool) -> bool {
     p.is_empty() || p == h || (!exact && h.strip_suffix(p).is_some_and(|x| x.ends_with('.')))
@@ -266,28 +301,58 @@ impl Policy {
                 (
                     priority,
                     std::cmp::Reverse(r.domain.matches('.').count()),
-                    !r.exact,
+                    // At the same host an application exception must win even
+                    // if a global exact match exists alongside its suffix.
                     r.app.is_empty(),
+                    !r.exact,
                     !r.app.contains(['\\', '/']),
                 )
             });
         }
     }
-    pub fn conflicts(&self) -> Value {
-        let mut out = vec![];
-        for (i, r) in self.rules.iter().enumerate() {
+    fn conflict_pairs(&self) -> impl Iterator<Item = (usize, usize, bool)> + '_ {
+        self.rules.iter().enumerate().filter_map(|(i, r)| {
             if r.disabled {
-                continue;
+                return None;
             }
-            if let Some((j, a)) = self.rules[..i]
+            let (j, a) = self.rules[..i]
                 .iter()
                 .enumerate()
-                .find(|(_, a)| a.covers(r))
-            {
-                out.push(json!({"index":i,"by":j,"same":r.covers(a)}));
-            }
-        }
-        json!(out)
+                .find(|(_, a)| a.covers(r))?;
+            Some((i, j, r.covers(a)))
+        })
+    }
+    fn conflict_list(pairs: impl Iterator<Item = (usize, usize, bool)>) -> Value {
+        Value::Array(
+            pairs
+                .map(|(i, j, same)| json!({"index":i,"by":j,"same":same}))
+                .collect(),
+        )
+    }
+    pub fn conflicts(&self) -> Value {
+        Self::conflict_list(self.conflict_pairs())
+    }
+    // Positions are for the desktop display only. Inserting or removing an
+    // unrelated rule can shift every position without creating a new conflict.
+    fn new_conflict_pairs<'a>(
+        &'a self,
+        previous: &'a Policy,
+    ) -> impl Iterator<Item = (usize, usize, bool)> + 'a {
+        let known: HashMap<_, _> = previous
+            .conflict_pairs()
+            .map(|(i, j, same)| ((&previous.rules[i].id, &previous.rules[j].id), same))
+            .collect();
+        self.conflict_pairs().filter(move |&(i, j, same)| {
+            known
+                .get(&(&self.rules[i].id, &self.rules[j].id))
+                .is_none_or(|duplicate| same && !duplicate)
+        })
+    }
+    pub(crate) fn new_conflicts(&self, previous: &Policy) -> Value {
+        Self::conflict_list(self.new_conflict_pairs(previous))
+    }
+    pub(crate) fn introduces_conflicts(&self, previous: &Policy) -> bool {
+        self.new_conflict_pairs(previous).next().is_some()
     }
     pub fn fix(&mut self) {
         // Move a more specific exception above the first broader match. Keep equal entries disabled for recovery.
@@ -335,19 +400,7 @@ impl Policy {
                     let candidate = [preferred, &r.backup, &self.default_proxy]
                         .into_iter()
                         .map(String::as_str)
-                        .find(|s| {
-                            !s.is_empty()
-                                && !matches!(
-                                    *s,
-                                    "DIRECT"
-                                        | "REJECT"
-                                        | "PASS"
-                                        | "PASS-RULE"
-                                        | "GLOBAL"
-                                        | "COMPATIBLE"
-                                )
-                                && available.is_none_or(|a| a.contains(*s))
-                        })
+                        .find(|s| proxy_name(s) && available.is_none_or(|a| a.contains(*s)))
                         .unwrap_or(last);
                     if candidate != preferred && r.automatic {
                         if !auto_warning {
@@ -479,6 +532,95 @@ mod tests {
         }
     }
     #[test]
+    fn paths_and_names_follow_the_platform_case_policy() {
+        let upper = "/opt/Demo/Foo";
+        let lower = "/opt/Demo/foo";
+        for name in [upper, "Foo"] {
+            let entry = rule("foo", name, "");
+            assert!(entry.matches(upper, ""));
+            assert_eq!(entry.matches(lower, ""), !cfg!(target_os = "linux"));
+            assert_eq!(entry.matches("/other/Foo", ""), name == "Foo");
+        }
+        let policy = Policy {
+            rules: vec![rule("a", "Foo", ""), rule("b", lower, "")],
+            ..Default::default()
+        };
+        assert_eq!(policy.conflicts() == json!([]), cfg!(target_os = "linux"));
+    }
+    #[test]
+    fn an_edge_suffix_override_wins_over_a_global_exact_rule_at_the_same_host() {
+        for apps_first in [false, true] {
+            let mut policy = Policy {
+                apps_first,
+                rules: vec![
+                    Rule {
+                        action: Action::Direct,
+                        exact: true,
+                        ..rule("global", "", "example.org")
+                    },
+                    rule("edge", edge::EXE, "example.org"),
+                ],
+                ..Default::default()
+            };
+            policy.normalize().unwrap();
+            for host in ["example.org", "child.example.org"] {
+                let hit = policy
+                    .routes()
+                    .find(|r| r.matches(edge::EXE, host))
+                    .unwrap();
+                assert_eq!(hit.id, "edge");
+            }
+            assert_eq!(
+                policy
+                    .routes()
+                    .find(|r| r.matches("other", "example.org"))
+                    .unwrap()
+                    .id,
+                "global"
+            );
+            policy.manual = true;
+            policy.rules.reverse();
+            policy.normalize().unwrap();
+            assert_eq!(
+                policy
+                    .routes()
+                    .find(|r| r.matches(edge::EXE, "example.org"))
+                    .unwrap()
+                    .id,
+                "global"
+            );
+        }
+    }
+    #[test]
+    fn conflict_identity_survives_insert_remove_and_reorder_but_detects_new_shadows() {
+        let previous = Policy {
+            manual: true,
+            rules: vec![
+                rule("a", "", "site.test"),
+                rule("b", "", "docs.site.test"),
+                rule("c", "", "other.test"),
+            ],
+            ..Default::default()
+        };
+        let mut next = previous.clone();
+        next.rules
+            .insert(0, rule("unrelated", "", "unrelated.test"));
+        assert!(!next.introduces_conflicts(&previous));
+        next.rules.swap(2, 3);
+        assert!(!next.introduces_conflicts(&previous));
+        next.rules.pop();
+        assert!(!next.introduces_conflicts(&previous));
+        next.rules.push(rule("d", "", "new.site.test"));
+        assert!(next.introduces_conflicts(&previous));
+        let mut changed = previous.clone();
+        changed.rules[1].domain = "site.test".into();
+        assert!(changed.introduces_conflicts(&previous));
+        assert!(!previous.introduces_conflicts(&changed));
+        changed.rules[1].domain = "docs.site.test".into();
+        changed.rules[0].id = "replacement".into();
+        assert!(changed.introduces_conflicts(&previous));
+    }
+    #[test]
     fn priority() {
         let mut p = Policy {
             rules: vec![
@@ -501,7 +643,10 @@ mod tests {
             p.rules.iter().map(|r| r.id.as_str()).collect::<String>(),
             "dacb"
         );
-        assert!(p.rules[1].matches(r"C:\Chrome.exe", ""));
+        assert_eq!(
+            p.rules[1].matches(r"C:\Chrome.exe", ""),
+            !cfg!(target_os = "linux")
+        );
         p.manual = true;
         p.rules.reverse();
         p.fix();
@@ -546,7 +691,7 @@ mod tests {
     }
     #[test]
     fn both_auto_modes_respect_scoped_names_paths_and_domain_specificity() {
-        let path = r"C:\Apps\Browser.exe";
+        let path = r"C:\Apps\browser.exe";
         for apps_first in [false, true] {
             let mut p = Policy {
                 apps_first,
@@ -573,7 +718,7 @@ mod tests {
                 (path, "sub.docs.example.org", "child"),
                 (path, "example.org", "by-path"),
                 (path, "disabled.example.org", "by-path"),
-                (r"D:\Other\Browser.exe", "example.org", "by-name"),
+                (r"D:\Other\browser.exe", "example.org", "by-name"),
                 (path, "unrelated.test", "app"),
             ] {
                 let hit = p.rules.iter().find(|r| r.matches(app, host)).unwrap();

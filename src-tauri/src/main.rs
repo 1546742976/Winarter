@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::{Menu, MenuItem},
@@ -34,8 +34,20 @@ fn exit(app: &tauri::AppHandle, all: bool) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let _ = broker::call(&json!({"op":if all{"shutdown"}else{"quitUi"}}));
-        app.exit(0);
+        let result = if all {
+            broker::stop_worker(false)
+        } else {
+            broker::quit_ui()
+        };
+        match result {
+            Ok(()) => app.exit(0),
+            Err(e) => {
+                CLOSING.store(false, Ordering::SeqCst);
+                show(&app);
+                eprintln!("退出失败：{e:#}");
+                platform::notify_status("退出失败。请检查 Clash 和临时规则恢复状态后重试。");
+            }
+        }
     });
 }
 #[tauri::command]
@@ -107,12 +119,10 @@ fn main() -> anyhow::Result<()> {
         Some("--restore-for-uninstall") => return broker::restore_for_removal(),
         #[cfg(windows)]
         Some("--remove-guard") => return winarter::guard::setup(true),
-        Some("--stop-worker") => {
-            let _ = broker::call(&json!({"op":"shutdown"}));
-            return Ok(());
-        }
+        Some("--stop-worker") => return broker::stop_worker(false),
+        Some("--prepare-upgrade") => return broker::stop_worker(true),
         Some("--cleanup") => {
-            let _ = broker::call(&json!({"op":"shutdown"}));
+            broker::stop_worker(false)?;
             let mcp = mcp_install::run(Action::Remove).map(drop);
             #[cfg(debug_assertions)]
             if std::env::var_os("WINARTER_TEST_ROOT").is_some() {
@@ -181,8 +191,8 @@ fn main() -> anyhow::Result<()> {
         })
         .on_window_event(|w, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
                 if !CLOSING.load(Ordering::SeqCst) {
-                    api.prevent_close();
                     let _ = w.hide();
                 }
             }

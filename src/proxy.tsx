@@ -16,6 +16,8 @@ type Sample = {
 type Report = {
   rev: number;
   port: number;
+  bypassRequested?: boolean;
+  bypassPort?: number;
   status: "ready" | "missing" | "foreign" | "offline" | "handshake";
   tun: boolean;
   system: boolean;
@@ -42,6 +44,8 @@ function reason(report: Report) {
   if (report.paused) return "专用代理已手动暂停";
   if (report.status !== "ready") return statusText[report.status];
   if (!report.linked || report.applied !== true) return "尚未确认应用规则生效";
+  if (report.bypassRequested && (report.tun || !report.bypassPort))
+    return report.tun ? "请先关闭 TUN 以恢复独立直连" : "独立直连入口尚未就绪";
   return "";
 }
 function running(report: Report, watching = report.watching) {

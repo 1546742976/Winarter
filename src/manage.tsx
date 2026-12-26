@@ -14,6 +14,7 @@ import { AppProxy } from "./proxy";
 import { GameHint } from "./games";
 import { EdgePanel } from "./edgePanel";
 import {
+  appDraft,
   base,
   fresh,
   label,
@@ -68,6 +69,7 @@ export function Manage({ sites }: { sites: boolean }) {
     query,
     scan,
     loadingApps,
+    confirm,
     edit,
     upsert,
     save,
@@ -120,6 +122,7 @@ export function Manage({ sites }: { sites: boolean }) {
       state.tabs,
       state.history,
       state.connections,
+      state.platform,
       estimates,
     ],
   );
@@ -166,14 +169,25 @@ export function Manage({ sites }: { sites: boolean }) {
     if (additions.length)
       save({ ...state.policy, rules: [...state.policy.rules, ...additions] });
   }
+  const draft = (x: Row) =>
+    sites ? x.r || fresh(x.domain, x.app) : appDraft(x.app, x.r, x.inherited);
   const set = (item: Row, action: "proxy" | "direct") => {
     select(item.key);
-    upsert({
-      ...(item.r || fresh(item.domain, item.app)),
-      disabled: false,
-      action,
-      target: "",
-    });
+    const apply = () =>
+      upsert({
+        ...(item.r || fresh(item.domain, item.app)),
+        disabled: false,
+        action,
+        target: "",
+      });
+    if (!sites && base(item.app) === item.app) {
+      confirm(
+        "设置全部同名程序？",
+        "未识别安装目录。此操作会影响所有名为 " + item.app + " 的程序。",
+        "设置全部同名程序",
+        apply,
+      );
+    } else apply();
   };
   function quick(x: Row, more = false) {
     return (
@@ -189,7 +203,9 @@ export function Manage({ sites }: { sites: boolean }) {
             }
             title={
               x.inherited
-                ? "继承自 " + x.inherited.domain + "，点击为当前域名单独设置"
+                ? sites
+                  ? "继承自 " + x.inherited.domain + "，点击为当前域名单独设置"
+                  : "继承自 " + x.inherited.app + "，点击仅设置当前路径"
                 : undefined
             }
             onClick={(e) => {
@@ -201,7 +217,7 @@ export function Manage({ sites }: { sites: boolean }) {
           </button>
         ))}
         {more && (
-          <button onClick={() => edit(x.r || fresh(x.domain, x.app))}>
+          <button onClick={() => edit(draft(x))}>
             更多 <Ellipsis size={14} />
           </button>
         )}
@@ -441,14 +457,17 @@ export function Manage({ sites }: { sites: boolean }) {
                                   tab === 4
                                 ? (x.estimated ? "估算 · " : "") +
                                   (x.installDate || "日期未知")
-                                : multiple
-                                  ? base(x.app)
-                                  : undefined
+                                : x.inherited
+                                  ? "继承 " + x.inherited.app
+                                  : multiple
+                                    ? base(x.app)
+                                    : undefined
                           }
                         />
                       </div>
                       <span title={x.status}>{x.status}</span>
-                      {!x.r ||
+                      {x.inherited ||
+                      !x.r ||
                       (!x.r.disabled &&
                         ["proxy", "direct"].includes(x.r.action)) ? (
                         quick(x)
@@ -518,7 +537,7 @@ export function Manage({ sites }: { sites: boolean }) {
             {quick(row, true)}
             <dl>
               <dt>当前设置</dt>
-              <dd title={row.inherited?.domain}>
+              <dd title={sites ? row.inherited?.domain : row.inherited?.app}>
                 {row.inherited
                   ? "继承 · " + label(row.inherited)
                   : label(row.r)}
@@ -541,10 +560,21 @@ export function Manage({ sites }: { sites: boolean }) {
                   : size(row.list.reduce((s, c) => s + c.download, 0))}
               </dd>
             </dl>
+            {!sites && row.shared && (
+              <p className="muted">
+                {row.inherited
+                  ? "当前继承同名规则。更改只影响此路径。"
+                  : "同名规则另行保留。"}
+                <button className="link" onClick={() => edit(row.shared!)}>
+                  编辑全部同名程序的规则
+                </button>
+              </p>
+            )}
             {!sites && <GameHint app={row.app} />}
             {!sites && <FlowSummary app={row.app} list={row.list} />}
             {!sites &&
               state.platform === "windows" &&
+              !row.inherited &&
               row.r &&
               !row.r.disabled &&
               ["proxy", "named"].includes(row.r.action) && (
@@ -553,18 +583,20 @@ export function Manage({ sites }: { sites: boolean }) {
             <hr />
             <div className="two">
               <button
-                disabled={!row.r || !state.applied || row.r.disabled}
+                disabled={
+                  !row.r || !!row.inherited || !state.applied || row.r.disabled
+                }
                 onClick={() => row.r && reconnect(row.r)}
               >
                 立即重连
               </button>
-              <button onClick={() => edit(row.r || fresh(row.domain, row.app))}>
-                高级设置 ›
-              </button>
+              <button onClick={() => edit(draft(row))}>高级设置 ›</button>
             </div>
             {row.r && (
               <button className="link subtle" onClick={() => remove(row.r!)}>
-                取消设置
+                {!sites && row.r.app === base(row.r.app)
+                  ? "取消全部同名程序的设置"
+                  : "取消设置"}
               </button>
             )}
           </aside>
@@ -684,6 +716,11 @@ export function Editor({ initial }: { initial: Rule }) {
           </button>
         </span>
       </label>
+      {r.app.trim() && base(r.app.trim()) === r.app.trim() && (
+        <p className="muted">
+          按名称匹配全部同名程序。只设置一个安装目录时请选择完整路径。
+        </p>
+      )}
       <datalist id="appPaths">
         {apps.map((a) => (
           <option key={a.path} value={a.path}>

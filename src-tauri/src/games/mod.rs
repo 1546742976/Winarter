@@ -24,6 +24,22 @@ pub(crate) use routes::{inherited, Routes};
 use crate::rules::{basename, Rule};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
+
+// Shared across consecutive snapshots of the same scanner, never persisted.
+// A lingering connection must not transfer to a new process when Windows
+// reuses the old PID or local port.
+type Claims = HashMap<String, String>;
+type LiveClaims = Arc<Mutex<Claims>>;
+fn belongs_to(claims: &Claims, c: &Value, instance: &str) -> bool {
+    c["id"]
+        .as_str()
+        .and_then(|id| claims.get(id))
+        .is_none_or(|owner| owner == instance)
+}
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct LibraryGame {
@@ -36,6 +52,9 @@ pub struct LibraryGame {
 pub struct Report {
     pub accelerators: Vec<Accelerator>,
     pub games: Vec<LibraryGame>,
+    pub unresolved: Vec<String>,
+    #[serde(skip)]
+    claims: LiveClaims,
     #[cfg(windows)]
     #[serde(skip)]
     udp: windows::DatagramOwners,
@@ -43,9 +62,14 @@ pub struct Report {
 impl Report {
     pub fn devices(&self, conns: &mut [Value]) -> Vec<Accelerator> {
         let mut devices = self.accelerators.clone();
+        let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
+        if !claims.is_empty() && !conns.is_empty() {
+            let live: HashSet<_> = conns.iter().filter_map(|c| c["id"].as_str()).collect();
+            claims.retain(|id, _| live.contains(id.as_str()));
+        }
         #[cfg(windows)]
-        self.udp.attach(&mut devices, conns);
-        assign(&mut devices, conns);
+        self.udp.attach(&mut devices, conns, &claims);
+        assign(&mut devices, conns, &mut claims);
         devices
     }
 }
@@ -64,6 +88,8 @@ pub struct Accelerator {
 pub struct Game {
     pub name: String,
     pub app: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub instance: String,
     pub links: Vec<Link>,
     pub ports: Vec<Relay>,
 }
@@ -71,6 +97,7 @@ pub struct Game {
 #[serde(rename_all = "camelCase")]
 pub struct Link {
     pub network: &'static str,
+    pub family: u64,
     pub game_port: u16,
     pub accelerator_port: u16,
 }
@@ -239,7 +266,20 @@ fn port(value: &Value) -> Option<u16> {
         .and_then(|v| u16::try_from(v).ok())
         .filter(|v| *v > 0)
 }
-fn assign(providers: &mut [Accelerator], conns: &mut [Value]) {
+fn mark_instance(claims: &mut Claims, c: &mut Value, game: &Game) {
+    c["gameApp"] = json!(game.app);
+    c["gameName"] = json!(game.name);
+    if !game.instance.is_empty() {
+        c["gameInstance"] = json!(game.instance);
+        if let Some(id) = c["id"].as_str().filter(|s| !s.is_empty()) {
+            claims
+                .entry(id.to_owned())
+                .or_insert_with(|| game.instance.clone());
+        }
+    }
+}
+
+fn assign(providers: &mut [Accelerator], conns: &mut [Value], claims: &mut Claims) {
     // Use a full observed path for a protected game only if it is unique.
     for game in providers.iter_mut().flat_map(|p| &mut p.games) {
         if game.app.contains(['/', '\\']) {
@@ -265,7 +305,7 @@ fn assign(providers: &mut [Accelerator], conns: &mut [Value]) {
         let Some(app) = c["app"].as_str() else {
             continue;
         };
-        if c["loopback"].is_number() {
+        if let Some(family) = c["loopback"].as_u64() {
             let Some(src) = port(&c["sourcePort"]) else {
                 continue;
             };
@@ -276,13 +316,15 @@ fn assign(providers: &mut [Accelerator], conns: &mut [Value]) {
                 .filter(|(_, g)| {
                     same_process(&g.app, app)
                         && g.links.iter().any(|l| {
-                            l.network == network && l.game_port == src && l.accelerator_port == dst
+                            l.family == family
+                                && l.network == network
+                                && l.game_port == src
+                                && l.accelerator_port == dst
                         })
                 });
             if let Some((p, g)) = matches.next() {
-                if matches.next().is_none() {
-                    c["gameApp"] = json!(g.app);
-                    c["gameName"] = json!(g.name);
+                if matches.next().is_none() && belongs_to(claims, c, &g.instance) {
+                    mark_instance(claims, c, g);
                     c["accelerator"] = json!(p.name);
                     c["relayApp"] = json!(p.app);
                 }
@@ -297,6 +339,9 @@ fn assign(providers: &mut [Accelerator], conns: &mut [Value]) {
             continue;
         }
         let game = &mut owner.games[0];
+        if !belongs_to(claims, c, &game.instance) {
+            continue;
+        }
         let Some(relay) = game
             .ports
             .iter_mut()
@@ -306,8 +351,7 @@ fn assign(providers: &mut [Accelerator], conns: &mut [Value]) {
         };
         relay.active = true;
         // Preserve the real owner for browser policy, filtering and reconnect.
-        c["gameApp"] = json!(game.app);
-        c["gameName"] = json!(game.name);
+        mark_instance(claims, c, game);
         c["accelerator"] = json!(owner.name);
     }
 }
@@ -371,7 +415,11 @@ mod tests {
             {"id":"game","metadata":{"network":"tcp","destinationPort":"443","processPath":"D:\\Games\\r5apex_dx12.exe"}}
         ]});
         let mut conns = crate::discovery::connections(&data);
-        assign(std::slice::from_mut(&mut provider), &mut conns);
+        assign(
+            std::slice::from_mut(&mut provider),
+            &mut conns,
+            &mut Claims::default(),
+        );
         assert_eq!(conns[0]["app"], "GuGuai.exe");
         assert_eq!(conns[0]["gameApp"], r"D:\Games\r5apex_dx12.exe");
         assert_eq!(conns[0]["sourcePort"], 57302);
@@ -384,7 +432,11 @@ mod tests {
             .contains("do-not-share"));
         let mut conns = crate::discovery::connections(&data);
         provider.ambiguous = true;
-        assign(std::slice::from_mut(&mut provider), &mut conns);
+        assign(
+            std::slice::from_mut(&mut provider),
+            &mut conns,
+            &mut Claims::default(),
+        );
         assert!(conns.iter().all(|c| c["gameApp"].is_null()));
     }
 }

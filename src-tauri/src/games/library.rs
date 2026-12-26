@@ -1,5 +1,5 @@
 //! Catalog local game libraries without crawling drives or launching clients.
-use super::{game_title, provider, same_process, LibraryGame};
+use super::{game_title, provider, LibraryGame};
 use crate::{broker, discovery, rules::basename, storage};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -83,6 +83,7 @@ pub(crate) fn manage(req: &Value) -> Result<Value> {
 pub(super) struct Library {
     pub clients: Vec<(String, String)>,
     pub games: Vec<LibraryGame>,
+    pub unresolved: Vec<String>,
 }
 
 pub(super) fn local(path: &Path) -> bool {
@@ -259,11 +260,15 @@ fn stem(s: &str) -> String {
 
 // Prefer verified executables. A launcher or anti-cheat stub is not the game.
 pub(super) fn game_binary(dir: &Path, name: &str, folder: &str) -> Option<PathBuf> {
+    select_binary(dir, name, folder, false)
+}
+
+fn select_binary(dir: &Path, name: &str, folder: &str, unique_only: bool) -> Option<PathBuf> {
     if !local(dir) {
         return None;
     }
     let fallback = [stem(name), stem(folder)];
-    let mut exact = None;
+    let mut exact = Vec::new();
     let mut candidates = Vec::new();
     let mut shipping = HashSet::new();
     let mut unity = HashSet::new();
@@ -338,9 +343,21 @@ pub(super) fn game_binary(dir: &Path, name: &str, folder: &str) -> Option<PathBu
             } else if super::stores::unity_game(&f.path()) {
                 unity.insert(f.path());
             } else if fallback.contains(&stem(&exe[..exe.len() - 4])) {
-                exact = Some(f.path())
+                exact.push(f.path())
             }
         }
+    }
+    if unique_only {
+        // Epic's LaunchExecutable sometimes names a bootstrapper. Unlike
+        // a normal manifest entry it gives us no reason to pick one edition
+        // over a second plausible main executable in the same folder.
+        let mut paths = candidates
+            .into_iter()
+            .chain(shipping)
+            .chain(unity)
+            .chain(exact);
+        let first = paths.next()?;
+        return paths.all(|p| p == first).then_some(first);
     }
     candidates.sort_by_key(|p| {
         let lower = p.to_string_lossy().to_ascii_lowercase();
@@ -356,7 +373,7 @@ pub(super) fn game_binary(dir: &Path, name: &str, folder: &str) -> Option<PathBu
         } else if unity.len() == 1 {
             unity.into_iter().next()
         } else {
-            exact
+            exact.pop()
         }
     })
 }
@@ -518,14 +535,33 @@ impl Library {
             {
                 continue;
             }
-            let p = Path::new(root).join(rel);
+            let root = Path::new(root);
+            let p = root.join(rel);
             let name = game_title(rel).unwrap_or(name);
-            if rel.to_lowercase().contains("launcher") || rel.to_lowercase().contains("anticheat") {
-                if let Some(path) = game_binary(Path::new(root), name, "") {
-                    self.add_game(&path, name, "Epic")
-                }
-            } else {
-                self.add_game(&p, name, "Epic")
+            let filename = basename(rel).to_ascii_lowercase();
+            if !super::stores::is_helper(&filename) {
+                self.add_game(&p, name, "Epic");
+                continue;
+            }
+            let hint = filename
+                .split_once("_eac")
+                .map(|s| s.0)
+                .or_else(|| filename.strip_suffix("_be.exe"))
+                .or_else(|| root.file_name()?.to_str())
+                .unwrap_or_default();
+            if let Some(path) = select_binary(root, name, hint, true) {
+                self.add_game(&path, name, "Epic");
+            } else if local(root)
+                && !name.trim().is_empty()
+                && name.len() <= 240
+                && !name.chars().any(char::is_control)
+                && !self
+                    .games
+                    .iter()
+                    .any(|g| Path::new(&g.app).starts_with(root))
+                && !self.unresolved.iter().any(|n| n == name)
+            {
+                self.unresolved.push(name.to_owned());
             }
         }
     }
@@ -540,7 +576,15 @@ impl Library {
         by_name
     }
     pub fn client(&self, app: &str) -> Option<&(String, String)> {
-        let mut matches = self.clients.iter().filter(|(p, _)| same_process(p, app));
+        // A protected process may expose just a filename. That is enough
+        // for display, never for choosing which installation to control.
+        if !Path::new(app).is_absolute() {
+            return None;
+        }
+        let mut matches = self
+            .clients
+            .iter()
+            .filter(|(p, _)| p.eq_ignore_ascii_case(app));
         let first = matches.next()?;
         matches.next().is_none().then_some(first)
     }
@@ -570,16 +614,41 @@ impl Library {
             folder.components().count() >= 3
                 && path.starts_with(folder)
                 && path != Path::new(client)
+                && provider(app).is_none_or(|name| name == title)
                 && client_name(app, title).is_some()
         });
         let first = matches.next()?;
         matches.next().is_none().then_some(first)
+    }
+    pub fn launcher(&self, app: &str) -> Option<&str> {
+        self.client(app)
+            .or_else(|| self.engine(app))
+            .map(|(path, _)| path.as_str())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_portable_accelerator_never_controls_another_installation_by_name() {
+        let first = r"C:\Tools\UU\UU.exe";
+        let second = r"D:\Tools\UU\UU.exe";
+        let mut lib = Library {
+            clients: vec![(first.into(), "网易 UU".into())],
+            ..Default::default()
+        };
+        assert_eq!(lib.launcher(r"C:\Tools\UU\UUEngine.exe"), Some(first));
+        assert_eq!(lib.launcher(r"D:\Portable\UUEngine.exe"), None);
+        assert_eq!(lib.launcher(r"D:\Portable\UU.exe"), None);
+        assert_eq!(lib.launcher("UU.exe"), None);
+        assert_eq!(lib.launcher(r"C:\Tools\UU\ExitLagService.exe"), None);
+        lib.clients.push((second.into(), "网易 UU".into()));
+        assert_eq!(lib.launcher(r"C:\Tools\UU\UU.exe"), Some(first));
+        assert_eq!(lib.launcher(r"D:\Tools\UU\UUEngine.exe"), Some(second));
+        assert_eq!(lib.launcher(r"D:\Portable\UUEngine.exe"), None);
+    }
 
     #[test]
     fn manual_entries_need_a_real_game_file_and_skip_launchers_and_helpers() {
@@ -652,6 +721,52 @@ mod tests {
         assert_eq!(installed_client(root, "Nova Office"), None);
         fs::write(dir.path().join("Nova游戏加速器.exe"), []).unwrap();
         assert_eq!(installed_client(root, name), None);
+    }
+
+    #[test]
+    fn epic_import_never_binds_helpers_and_needs_one_real_candidate() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let manifests = root.join("Epic");
+        fs::create_dir(&manifests).unwrap();
+        let add = |name: &str, exe: &str, files: &[&str]| {
+            let install = root.join(name);
+            fs::create_dir(&install).unwrap();
+            for f in files {
+                fs::write(install.join(f), []).unwrap();
+            }
+            fs::write(
+                manifests.join(format!("{name}.item")),
+                serde_json::json!({
+                    "DisplayName":name,"InstallLocation":install,"LaunchExecutable":exe
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        add("Normal", "Normal.exe", &["Normal.exe"]);
+        add("Missing", "Missing.exe", &[]);
+        add("Foo", "Foo_BE.exe", &["Foo_BE.exe", "Foo.exe"]);
+        add("Bar", "Bar_EAC.exe", &["Bar_EAC.exe"]);
+        add(
+            "Quest",
+            "Launcher.exe",
+            &["Launcher.exe", "Quest-Win64-Shipping.exe"],
+        );
+        add(
+            "Choice",
+            "Launcher.exe",
+            &["Launcher.exe", "cs2.exe", "TslGame.exe"],
+        );
+        let mut library = Library::default();
+        library.epic(&manifests);
+        let names = library.by_name();
+        assert_eq!(names.len(), 3);
+        for exe in ["normal.exe", "foo.exe", "quest-win64-shipping.exe"] {
+            assert_eq!(names[exe].unwrap().source, "Epic");
+        }
+        library.unresolved.sort();
+        assert_eq!(library.unresolved, ["Bar", "Choice"]);
     }
 
     #[test]

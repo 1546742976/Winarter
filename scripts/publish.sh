@@ -47,6 +47,8 @@ for(const file of files){
   assert.equal(asset.size,statSync(join('release',file)).size,file);
 }
 JS
-gh release edit "$tag" --draft=false --latest
+latest="$(gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100' | node scripts/release-order.mjs "$tag")"
+[[ "$latest" == true || "$latest" == false ]]
+gh release edit "$tag" --draft=false "--latest=$latest"
 test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false
 gh release view "$tag" --json url --jq .url

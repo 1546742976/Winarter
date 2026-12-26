@@ -1,6 +1,49 @@
+; Tauri's interactive reinstall page can invoke the OLD uninstaller before
+; PREINSTALL. Its shutdown command did not check Guard or its return code.
+; Use Tauri's in-place update mode for an existing installation instead.
+!define MUI_CUSTOMFUNCTION_GUIINIT WinarterBeforeReinstall
+Var WinarterInteractiveUpgrade
+!macro NSIS_HOOK_PREFINISHPAGE
+  Function WinarterBeforeReinstall
+    ReadRegStr $0 SHCTX "${UNINSTKEY}" "UninstallString"
+    ${If} $0 != ""
+      ${If} $PassiveMode != 1
+        MessageBox MB_OKCANCEL|MB_ICONINFORMATION "将保留现有规则和服务，在原位置更新 Winarter。单独卸载请使用系统设置。 / Update Winarter in place and keep existing settings?" /SD IDOK IDOK +2
+        Quit
+        StrCpy $WinarterInteractiveUpgrade 1
+        StrCpy $PassiveMode 1
+      ${EndIf}
+      StrCpy $UpdateMode 1
+    ${EndIf}
+  FunctionEnd
+!macroend
+
+; Never allow Tauri's Restart Manager to force-close the worker after a
+; failed restore. Silent and passive runs must also return a nonzero code.
+!macro WinarterStop Executable Mode Label
+  ${Label}_retry:
+  nsExec::ExecToStack /TIMEOUT=75000 '"${Executable}" ${Mode}'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    DetailPrint "Winarter: ${Mode} failed ($0), installation paused"
+    ${If} $PassiveMode != 1
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "保护正在生效、状态未确认或后台退出失败。请恢复连接、检查 Clash 后重试。 / Guard is active or unconfirmed, or the worker could not exit. Retry after recovery." /SD IDCANCEL IDRETRY ${Label}_retry
+    ${EndIf}
+    SetErrorLevel 3
+    Abort
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
-  IfFileExists "$INSTDIR\winarter.exe" 0 +2
-    nsExec::ExecToLog '"$INSTDIR\winarter.exe" --stop-worker'
+  ${If} $WinarterInteractiveUpgrade = 1
+    StrCpy $PassiveMode 0
+  ${EndIf}
+  ; Use the new protocol even when upgrading an old application. This copy
+  ; runs in the temporary plugin directory without overwriting the live EXE.
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\winarter-preflight.exe" "${MAINBINARYSRCPATH}"
+  !insertmacro WinarterStop "$PLUGINSDIR\winarter-preflight.exe" "--prepare-upgrade" winarter_install
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -34,7 +77,7 @@
 !macro NSIS_HOOK_PREUNINSTALL
   IfFileExists "$INSTDIR\winarter.exe" 0 winarter_finished
   ${If} $UpdateMode = 1
-    nsExec::ExecToLog '"$INSTDIR\winarter.exe" --stop-worker'
+    !insertmacro WinarterStop "$INSTDIR\winarter.exe" "--prepare-upgrade" winarter_upgrade
     Goto winarter_finished
   ${EndIf}
   nsExec::ExecToStack /TIMEOUT=65000 '"$INSTDIR\winarter.exe" --restore-for-uninstall'
@@ -45,7 +88,7 @@
     Abort
   ${EndIf}
   winarter_cleanup:
-  nsExec::ExecToLog '"$INSTDIR\winarter.exe" --cleanup'
+  !insertmacro WinarterStop "$INSTDIR\winarter.exe" "--cleanup" winarter_remove
   ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\WinarterGuard" "ImagePath"
   ${If} $0 != ""
     MessageBox MB_YESNO|MB_ICONQUESTION "是否同时卸载 Windows 保护服务？需要管理员授权。 / Remove Winarter Guard as well?" /SD IDNO IDNO winarter_finished

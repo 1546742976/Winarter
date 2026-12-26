@@ -25,7 +25,7 @@
 | `linux-x64.AppImage` | ELF 和 AppImage 标识、启动本机通信入口 |
 | `macos-universal.dmg` | 磁盘校验、只读挂载、应用签名完整性、两种架构、扩展资源、Swift 与 Rust 通信 |
 
-发布步骤生成 `SHA256SUMS.txt` 并逐项复算。文件先传到草稿，核对资产名称、数量、状态和大小，再公开并设为最新版。代码通过 GitHub 自带令牌推送标签，当前工作流继续发布，不依赖二次触发。
+发布任务通过 [GitHub Actions 并发队列](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 逐个执行。发布步骤生成 `SHA256SUMS.txt` 并逐项复算。文件先传到草稿，核对资产名称、数量、状态和大小，再逐页读取已公开的稳定版本，按三段版本号决定 [gh release edit](https://cli.github.com/manual/gh_release_edit) 的 `--latest` 选项。迟到的旧版本不会抢占最新版。代码通过 GitHub 自带令牌推送标签，当前工作流继续发布，不依赖二次触发。可用 `node --test tests/publish.test.mjs` 在临时目录模拟乱序发布和重跑。
 
 ## 失败后如何处理
 

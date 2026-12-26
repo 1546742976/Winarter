@@ -2,6 +2,7 @@ import { normalizeSite } from "../src/types";
 import { web, safari } from "./api";
 type Site = { domain: string; block: boolean; exact: boolean };
 type Snapshot = {
+  requestId?: number;
   protect: boolean;
   rules: Site[];
   error?: string;
@@ -9,8 +10,15 @@ type Snapshot = {
 };
 const host = "io.winarter.bridge";
 const api = web.declarativeNetRequest;
-let previous = "",
-  pending = false;
+let previous = "";
+let sequence = 0;
+let pending = 0;
+let deadline: ReturnType<typeof setTimeout> | undefined;
+let revoked = false;
+let changed: ReturnType<typeof setTimeout> | undefined;
+let queued = false;
+let waitingToReconnect = false;
+let updates = Promise.resolve();
 let channel: chrome.runtime.Port | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let stopped = false;
@@ -36,7 +44,8 @@ async function identity() {
 }
 async function snapshot() {
   const result = new Set<string>();
-  const tabsAccess = await web.permissions.contains({ permissions: ["tabs"] });
+  const tabsAccess =
+    !revoked && (await web.permissions.contains({ permissions: ["tabs"] }));
   if (tabsAccess) {
     for (const tab of await web.tabs.query({})) {
       if (!tab.url || tab.incognito || !/^https?:\/\//i.test(tab.url)) continue;
@@ -98,14 +107,59 @@ async function status(text: string, title: string) {
   await web.action.setBadgeText({ text });
   await web.action.setTitle({ title });
 }
-function retry() {
+function retry(delay = stopped ? 30000 : 3500, backoff = false) {
   if (timer) clearTimeout(timer);
-  timer = setTimeout(sync, stopped ? 30000 : 3500);
+  waitingToReconnect = backoff;
+  timer = setTimeout(() => {
+    waitingToReconnect = false;
+    void sync();
+  }, delay);
 }
-async function received(msg: Snapshot) {
-  pending = false;
+function cancelRequest() {
+  pending = 0;
+  clearTimeout(deadline);
+  const old = channel;
+  channel = undefined;
+  // Clear the reference before disconnect. Late messages and disconnects
+  // from the retired port must not clear a newer request's deadline.
+  try {
+    old?.disconnect();
+  } catch {
+    // The host may already have gone away.
+  }
+}
+function lost(requestId: number) {
+  if (!requestId || pending !== requestId) return;
+  cancelRequest();
+  retry(undefined, true);
+  void status("?", "后台通信超时，正在重试 · 保留已有保护");
+}
+function received(msg: Snapshot, requestId: number) {
+  if (
+    !requestId ||
+    pending !== requestId ||
+    (msg?.requestId != null && msg.requestId !== requestId)
+  )
+    return;
+  if (
+    !msg ||
+    (!msg.error &&
+      (!Array.isArray(msg.rules) || typeof msg.protect !== "boolean"))
+  ) {
+    lost(requestId);
+    return;
+  }
+  pending = 0;
+  clearTimeout(deadline);
   stopped = !!msg.exit;
-  retry();
+  retry(
+    queued && !stopped && !msg.error ? 180 : undefined,
+    !!msg.error || stopped,
+  );
+  // DNR updates are asynchronous. Keep accepted snapshots in arrival order.
+  updates = updates.then(() => applySnapshot(msg)).catch(() => {});
+}
+async function applySnapshot(msg: Snapshot) {
   if (msg.error) return status("?", "后台未连接，请检查本机通信");
   try {
     if (api || msg.protect) await protect(msg);
@@ -122,16 +176,29 @@ async function received(msg: Snapshot) {
   }
 }
 async function sync() {
-  if (pending) return;
-  pending = true;
+  if (pending || waitingToReconnect) {
+    queued = true;
+    return;
+  }
+  clearTimeout(timer);
+  clearTimeout(changed);
+  queued = false;
+  const requestId = ++sequence;
+  pending = requestId;
+  deadline = setTimeout(() => lost(requestId), 12000);
   try {
+    const browser = await identity();
+    if (pending !== requestId) return;
     const message = {
       kind: "sync",
-      browser: await identity(),
+      requestId,
+      browser,
       ...(await snapshot()),
     };
+    // Permission can be revoked while tabs.query is in flight.
+    if (pending !== requestId) return;
     if (safari) {
-      await received(await web.runtime.sendNativeMessage(host, message));
+      received(await web.runtime.sendNativeMessage(host, message), requestId);
       return;
     }
     if (!channel) {
@@ -139,17 +206,20 @@ async function sync() {
       channel = port;
       port.onDisconnect.addListener(() => {
         void web.runtime.lastError;
-        if (channel === port) channel = undefined;
-        pending = false;
+        if (channel !== port) return;
+        channel = undefined;
+        pending = 0;
+        clearTimeout(deadline);
         if (!stopped) void status("?", "后台未连接 · 已有阻断可在扩展中解除");
-        retry();
+        retry(undefined, true);
       });
-      port.onMessage.addListener(received);
+      port.onMessage.addListener((msg: Snapshot) => {
+        if (channel === port) received(msg, pending);
+      });
     }
     channel.postMessage(message);
   } catch {
-    pending = false;
-    retry();
+    lost(requestId);
   }
 }
 web.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -193,13 +263,12 @@ web.runtime.onMessage.addListener((msg, sender, reply) => {
   return true;
 });
 web.alarms.onAlarm.addListener(() => {
-  if (!channel) sync();
+  if (!pending && !channel) sync();
 });
 web.alarms.create("connect", { periodInMinutes: 1 });
 web.runtime.onStartup.addListener(sync);
 // Keep the periodic heartbeat, but reflect a navigation or closed tab
 // promptly. Avoid sending a new snapshot on each loading/title update.
-let changed: ReturnType<typeof setTimeout> | undefined;
 function tabsChanged() {
   if (changed) clearTimeout(changed);
   changed = setTimeout(sync, 180);
@@ -209,6 +278,15 @@ web.tabs.onUpdated?.addListener((_id, info, tab) => {
 });
 web.tabs.onRemoved?.addListener(tabsChanged);
 web.tabs.onReplaced?.addListener(tabsChanged);
-web.permissions.onAdded?.addListener(sync);
-web.permissions.onRemoved?.addListener(sync);
+function tabsPermission(removed: boolean) {
+  revoked = removed;
+  if (pending) cancelRequest();
+  void sync();
+}
+web.permissions.onAdded?.addListener((p) => {
+  if (p?.permissions?.includes("tabs") !== false) tabsPermission(false);
+});
+web.permissions.onRemoved?.addListener((p) => {
+  if (p?.permissions?.includes("tabs") !== false) tabsPermission(true);
+});
 sync();

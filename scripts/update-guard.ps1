@@ -55,6 +55,54 @@ function Stop-GuardForUpgrade {
         $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(15))
     }
 }
+function Stop-ConfirmedGuard {
+    # Require an acknowledgement produced after staging, even from a legacy
+    # service. Modern Guard also checks the ticket and live policy on STOP.
+    $before = Get-ItemProperty -LiteralPath $statusKey
+    $ticket = $null
+    if ($before.Receipt) {
+        $ticket = [guid]::NewGuid().ToString('N')
+        $payload = @{nonce=$ticket;seen=$before.Seen} | ConvertTo-Json -Compress
+        New-ItemProperty -LiteralPath $statusKey -Name UpgradeTicket -Value $payload -PropertyType String -Force | Out-Null
+    }
+    try {
+        for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Milliseconds 150
+            $ack = Get-ItemProperty -LiteralPath $statusKey
+            if (!$ack.Seen -or $ack.Seen -eq $before.Seen) { continue }
+            if ($ticket) {
+                $r = $ack.Receipt | ConvertFrom-Json
+                if ($r.owner -ne $Owner -or $r.idle -ne $true -or $r.blocked -ne 0) {
+                    throw 'Guard is active or belongs to another account'
+                }
+                if ($r.upgrade -cne $ticket) { continue }
+            } else {
+                # 0.1.11 and earlier have no structured receipt. Accept only
+                # the two known idle messages and check the policy separately.
+                $idle = [string][char]0x670D + [char]0x52A1 + [char]0x5F85 + [char]0x547D
+                $ready = [string][char]0x4FDD + [char]0x62A4 + [char]0x5F85 + [char]0x547D + ' ' + [char]0x00B7 + ' '
+                if (!$ack.Status -or ($ack.Status -ne $idle -and !$ack.Status.StartsWith($ready))) {
+                    throw 'Guard has not confirmed an idle state'
+                }
+                $key = 'Registry::HKEY_USERS\' + $Owner + '\Software\Winarter\Guard'
+                if (Test-Path -LiteralPath $key) {
+                    $published = Get-ItemProperty -LiteralPath $key
+                    if ($published.Heartbeat -and [math]::Abs([double]$ack.Seen - [double]$published.Heartbeat) -lt 10000) {
+                        $request = $published.Policy | ConvertFrom-Json
+                        if ($null -eq $request.down -or ($request.down -and $request.apps.Count -gt 0)) {
+                            throw 'Guard protection requested by the worker'
+                        }
+                    }
+                }
+            }
+            Stop-GuardForUpgrade
+            return
+        }
+        throw 'Guard did not confirm this update'
+    } finally {
+        if ($ticket) { Remove-ItemProperty -LiteralPath $statusKey -Name UpgradeTicket -ErrorAction SilentlyContinue }
+    }
+}
 function Start-GuardAndVerify {
     $prior = (Get-ItemProperty -LiteralPath $statusKey -Name Seen -ErrorAction SilentlyContinue).Seen
     $svc = Get-Service -Name $serviceName
@@ -115,13 +163,8 @@ try {
         if (!$latest -or $latest.State -ne $service.State -or $latest.ProcessId -ne $service.ProcessId -or
             (Get-GuardFileHash $guardFile) -ne $oldHash) { throw 'Service changed during update' }
         $wasRunning = $latest.State -eq 'Running'
-        $ack = Get-ItemProperty -LiteralPath $statusKey -ErrorAction SilentlyContinue
-        # A live block must never be silently dropped for a file update.
-        if ($wasRunning -and $ack.Status -and $ack.Status.StartsWith([string][char]0x5DF2 + [char]0x963B)) {
-            throw 'Active blocks. Retry after connectivity has recovered.'
-        }
+        if ($wasRunning) { Stop-ConfirmedGuard }
         try {
-            if ($wasRunning) { Stop-GuardForUpgrade }
             [IO.File]::Replace($stage, $guardFile, $backup)
             if ((Get-GuardFileHash $guardFile) -ne $digest) { throw 'Guard hash mismatch' }
             if ($wasRunning) { Start-GuardAndVerify }

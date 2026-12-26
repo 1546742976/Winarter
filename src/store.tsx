@@ -10,6 +10,7 @@ import {
 import { rpc } from "./api";
 import { detectedApps } from "./gameFlows";
 import {
+  base,
   blank,
   normalizeSite,
   type Policy,
@@ -229,9 +230,14 @@ function useController() {
     }
   }
   function remove(r: Rule) {
+    const shared = r.app && r.app === base(r.app);
     confirm(
-      "取消这条设置？",
-      "其他应用或网站规则仍可生效。选择“跟随 Clash”则会保留一个例外。",
+      shared ? "取消全部同名程序的设置？" : "取消这条设置？",
+      shared
+        ? "此操作会取消所有名为 " +
+            r.app +
+            " 的程序共用的这条规则，保留各安装目录的单独设置。"
+        : "其他应用或网站规则仍可生效。选择“跟随 Clash”则会保留一个例外。",
       "取消设置",
       () =>
         save(

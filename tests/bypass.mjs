@@ -2,6 +2,7 @@ import { createServer, createConnection } from "node:net";
 import { request } from "node:http";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import assert from "node:assert/strict";
 
@@ -217,6 +218,48 @@ export async function bypassTest({
   }
 }
 
+const nestedRoutes = [
+  ["nested.test", "Preferred"],
+  ["nested-path.test", "Fallback"],
+  ["nested-logic.test", "Preferred"],
+  ["nested-miss.test", "Backup"],
+  ["nested-share.test", "Preferred"],
+];
+export function nestedProfile(base) {
+  const name = basename(process.execPath);
+  return {
+    ...base,
+    rules: [
+      ...nestedRoutes.map(
+        ([host], i) =>
+          "SUB-RULE,(DOMAIN," + host + ")," + (i === 4 ? "shared" : "outer"),
+      ),
+      ...base.rules,
+    ],
+    "sub-rules": {
+      ...base["sub-rules"],
+      outer: [
+        "SUB-RULE,(DOMAIN,nested-path.test),path",
+        "SUB-RULE,(DOMAIN,nested-logic.test),logic",
+        "SUB-RULE,(DOMAIN,nested-miss.test),miss",
+        "SUB-RULE,(DOMAIN,nested.test),shared",
+        "MATCH,Route",
+      ],
+      shared: ["PROCESS-NAME," + name + ",Preferred", "MATCH,Backup"],
+      path: ["PROCESS-PATH," + process.execPath + ",Fallback", "MATCH,Backup"],
+      logic: [
+        "AND,((PROCESS-NAME," +
+          name +
+          "),(PROCESS-PATH," +
+          process.execPath +
+          "),(DOMAIN,nested-logic.test)),Preferred",
+        "MATCH,Backup",
+      ],
+      miss: ["PROCESS-NAME,unrelated.exe,Preferred", "MATCH,Backup"],
+    },
+  };
+}
+
 export async function shutdownTest({
   t,
   rpc,
@@ -226,38 +269,13 @@ export async function shutdownTest({
   call,
   target,
 }) {
-  let state = await rpc("refresh");
-  state = await rpc("link", { rev: state.rev });
-  await rpc("save", {
-    rev: state.rev,
-    ignore: true,
-    policy: {
-      ...state.policy,
-      rules: [
-        rule("private", "", "scoped.test", "proxy"),
-        rule("site", "", "site.test", "direct"),
-      ],
-      bypassClash: true,
-      keepDirect: true,
-    },
-  });
-  for (let i = 0; i < 50 && !state.bypassPort; i++) {
-    await wait(150);
-    state = await rpc("state");
-  }
-  assert.ok(state.bypassPort, state.bypassStatus);
-  for (const [name, expected] of [
-    ["domain-first.test", "Fallback"],
-    ["logic.test", "Preferred"],
-    ["original.test", "Backup"],
-    ["scoped.test", "PROXY"],
-  ]) {
-    const response = await new Promise((resolve, reject) => {
+  const via = (port, name) =>
+    new Promise((resolve, reject) => {
       const auth = name + ":" + target;
       const http = request(
         {
           host,
-          port: state.bypassPort,
+          port,
           path: "http://" + auth + "/",
           headers: { Host: auth },
           agent: false,
@@ -277,6 +295,53 @@ export async function shutdownTest({
       http.on("error", reject);
       http.end();
     });
+  for (const [name, route] of nestedRoutes) {
+    assert.equal(await via(port, name), route, "unmodified core • " + name);
+  }
+  let state = await rpc("refresh");
+  state = await rpc("link", { rev: state.rev });
+  await rpc("save", {
+    rev: state.rev,
+    ignore: true,
+    policy: {
+      ...state.policy,
+      rules: [
+        rule("private", "", "scoped.test", "proxy"),
+        rule("site", "", "site.test", "direct"),
+        rule("nested", "", "nested.test", "follow"),
+        rule("nestedpath", "", "nested-path.test", "follow"),
+      ],
+      bypassClash: true,
+      keepDirect: true,
+    },
+  });
+  for (let i = 0; i < 50 && !state.bypassPort; i++) {
+    await wait(150);
+    state = await rpc("state");
+  }
+  assert.ok(state.bypassPort, state.bypassStatus);
+  for (const [name, route] of nestedRoutes) {
+    assert.equal(
+      await via(port, name),
+      route,
+      "original subscription • " + name,
+    );
+    assert.equal(
+      await via(state.bypassPort, name),
+      route,
+      "independent socket • " + name,
+    );
+  }
+  t.diagnostic(
+    "Private nested, shared, path, logical and fallback rules match the original core",
+  );
+  for (const [name, expected] of [
+    ["domain-first.test", "Fallback"],
+    ["logic.test", "Preferred"],
+    ["original.test", "Backup"],
+    ["scoped.test", "PROXY"],
+  ]) {
+    const response = await via(state.bypassPort, name);
     assert.equal(response, expected, "original process route for " + name);
   }
   t.diagnostic(

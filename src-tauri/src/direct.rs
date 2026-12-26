@@ -39,6 +39,13 @@ struct Fields {
 }
 
 impl Fields {
+    fn union(self, other: Self) -> Self {
+        Self {
+            lan: if other.lan != 0 { other.lan } else { self.lan },
+            vars: self.vars | other.vars,
+        }
+    }
+
     fn common(self, other: Self) -> Self {
         Self {
             lan: if self.lan == other.lan { self.lan } else { 0 },
@@ -79,6 +86,11 @@ struct Lease {
     port: u16,
     fields: Fields,
     suspended: bool,
+    // Missing in <=0.1.11, which wrote suspended=true *before* applying the
+    // change. Reconcile that ambiguous state once. An explicit empty mask
+    // means every mutation was confirmed; a later user edit must then win.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<Fields>,
 }
 
 impl Lease {
@@ -88,7 +100,10 @@ impl Lease {
             lease == Self::default()
                 || (lease.port > 0
                     && matches!(lease.fields.lan, 0 | 3 | 11)
-                    && lease.fields.vars <= 31),
+                    && lease.fields.vars <= 31
+                    && lease
+                        .pending
+                        .is_none_or(|p| { lease.suspended && p.common(lease.fields) == p })),
             "直连记录格式错误"
         );
         Ok(lease)
@@ -111,19 +126,74 @@ impl Lease {
     }
 
     fn status(self) -> String {
-        if self.fields == Fields::default() {
+        if self.remaining() != Fields::default() {
+            "代理暂停尚未完成，正在重新核对原端口".into()
+        } else if self.fields == Fields::default() {
             "未发现需要停用的 Clash 代理".into()
         } else {
             format!("已暂时停用{}", self.fields.description())
         }
     }
 
-    fn release(self, now: Settings) -> Self {
+    fn planned(port: u16, fields: Fields) -> Self {
         Self {
-            fields: self.fields.common(now.active),
+            port,
+            fields,
             suspended: true,
+            pending: Some(fields),
+        }
+    }
+
+    fn bridge(self, port: u16, active: Fields) -> Self {
+        // A redirect interrupted halfway may already have moved or suspended
+        // some fields. A retry can only see the ones still on the local port.
+        if self.port == port && self.suspended {
+            Self {
+                fields: self.fields.union(active),
+                pending: Some(self.remaining().union(active)),
+                ..self
+            }
+        } else {
+            Self::planned(port, active)
+        }
+    }
+
+    fn remaining(self) -> Fields {
+        if self.suspended {
+            self.pending.unwrap_or(self.fields)
+        } else {
+            Fields::default()
+        }
+    }
+
+    fn release(self, now: Settings) -> Self {
+        if !self.suspended {
+            return Self::planned(self.port, self.fields.common(now.active));
+        }
+        // Only keep previously owned bits. Missing, repointed or manually
+        // re-enabled values must never be claimed by a later retry.
+        let paused = self.fields.common(now.suspended);
+        let pending = self.remaining().common(now.active);
+        Self {
+            fields: paused.union(pending),
+            pending: Some(pending),
             ..self
         }
+    }
+
+    fn pause(self, desktop: &dyn Desktop, save: impl Fn(&Self) -> Result<()>) -> Result<Self> {
+        save(&self)?;
+        let pending = self.remaining();
+        if pending == Fields::default() {
+            return Ok(self);
+        }
+        let result = desktop.apply(self.port, pending, false);
+        // A partial failure must keep the remaining bits armed even when
+        // the API reports an error or the worker exits during the readback.
+        let after = self.release(desktop.settings(self.port)?);
+        save(&after)?;
+        result?;
+        Ok(after)
     }
 
     fn restore(self, port: u16, now: Settings) -> Fields {
@@ -160,7 +230,7 @@ impl Monitor {
             && !input.online
             && probe == Probe::Refused
             && lease.port != 0
-            && !lease.suspended
+            && (!lease.suspended || lease.remaining() != Fields::default())
             && (input.port == 0 || input.port == lease.port)
         {
             let start = *self.refused.get_or_insert(now);
@@ -196,7 +266,7 @@ impl Monitor {
             return Ok(None);
         }
         self.last_check = Some((input, now));
-        let prior = Lease::load()?;
+        let mut prior = Lease::load()?;
         if !input.enabled {
             self.refused = None;
             if current() {
@@ -206,8 +276,25 @@ impl Monitor {
         }
         let port = if input.online { input.port } else { prior.port };
         if !input.online && prior.suspended {
-            self.refused = None;
-            return Ok(Some(prior.status()));
+            let settings = desktop.settings(port)?;
+            let checked = prior.release(settings);
+            if !current() {
+                self.refused = None;
+                self.last_check = None;
+                return Ok(None);
+            }
+            if checked != prior {
+                storage::save(FILE, &checked)?;
+                prior = checked;
+            }
+            if settings.managed_elsewhere || prior.remaining() == Fields::default() {
+                self.refused = None;
+                return Ok(Some(if settings.managed_elsewhere {
+                    "其他代理正在管理网络，保留当前设置".into()
+                } else {
+                    prior.status()
+                }));
+            }
         }
         let probe = windows::probe(port, input.online);
         if !current() {
@@ -226,26 +313,7 @@ impl Monitor {
                 if !current() {
                     return Ok(None);
                 }
-                // Write ahead so a crash or an in-place upgrade cannot lose
-                // the exact set of variables to restore.
-                storage::save(FILE, &hold)?;
-                if hold.fields != Fields::default() {
-                    let result = desktop.apply(port, hold.fields, false);
-                    let after = desktop.settings(port)?;
-                    let actual = hold.restore(port, after);
-                    if actual != hold.fields {
-                        storage::save(
-                            FILE,
-                            &Lease {
-                                fields: actual,
-                                ..hold
-                            },
-                        )?;
-                        result?;
-                        return Ok(Some("代理设置有变动，请检查直连状态".into()));
-                    }
-                    result?;
-                }
+                let hold = hold.pause(desktop, |record| storage::save(FILE, record))?;
                 Ok(Some(hold.status()))
             }
             Step::Live => {
@@ -277,6 +345,7 @@ impl Monitor {
                     port,
                     fields: now.active,
                     suspended: false,
+                    pending: None,
                 };
                 if next != prior && current() {
                     storage::save(FILE, &next)?;
@@ -359,6 +428,9 @@ pub(crate) fn watch(engine: Arc<Mutex<Engine>>, done: Arc<AtomicBool>) {
             gateway.poll(input, desktop, &hub, &current)
         })();
         if input.bypass != was_bypass {
+            // Refusals sampled before switching owners do not confirm a
+            // failure of the endpoint handed back by the gateway.
+            monitor.refused = None;
             monitor.last_check = None;
         }
         was_bypass = input.bypass;
@@ -404,6 +476,7 @@ mod tests {
                 port: 7897,
                 fields: Fields { lan: 3, vars: 31 },
                 suspended: false,
+                pending: None,
             },
         )
     }
@@ -447,6 +520,7 @@ mod tests {
                 down,
                 Lease {
                     suspended: true,
+                    pending: Some(Fields::default()),
                     ..lease
                 },
             ),
@@ -494,5 +568,159 @@ mod tests {
         );
         assert_eq!(held.restore(4433, edited), Fields::default());
         assert_eq!(lease.restore(7897, edited), Fields::default());
+    }
+
+    #[test]
+    fn interrupted_legacy_pause_rechecks_the_port_and_only_retries_unchanged_fields() {
+        let legacy: Lease =
+            serde_json::from_str(r#"{"port":7897,"fields":{"lan":3,"vars":31},"suspended":true}"#)
+                .unwrap();
+        let lease = legacy.release(Settings {
+            active: legacy.fields,
+            ..Default::default()
+        });
+        assert_eq!(lease.remaining(), legacy.fields);
+        assert!(!lease.status().starts_with("已暂时停用"));
+        let down = Input {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut monitor = Monitor::default();
+        let now = Instant::now();
+        assert_eq!(monitor.step(down, lease, Probe::Refused, now), Step::Wait);
+        assert_eq!(
+            monitor.step(down, lease, Probe::Unknown, now + GRACE),
+            Step::Wait
+        );
+        assert_eq!(
+            monitor.step(down, lease, Probe::Refused, now + GRACE),
+            Step::Wait
+        );
+        assert_eq!(
+            monitor.step(down, lease, Probe::Refused, now + GRACE * 2),
+            Step::Release
+        );
+        let partial = lease.release(Settings {
+            active: Fields {
+                lan: 0,
+                vars: 0b11000,
+            },
+            suspended: Fields {
+                lan: 3,
+                vars: 0b00011,
+            },
+            ..Default::default()
+        });
+        assert_eq!(
+            partial.remaining(),
+            Fields {
+                lan: 0,
+                vars: 0b11000
+            }
+        );
+        assert_eq!(
+            partial.fields,
+            Fields {
+                lan: 3,
+                vars: 0b11011
+            }
+        );
+        let done = partial.release(Settings {
+            suspended: partial.fields,
+            ..Default::default()
+        });
+        assert_eq!(done.remaining(), Fields::default());
+        let user_enabled = done.release(Settings {
+            active: legacy.fields,
+            ..Default::default()
+        });
+        assert_eq!(user_enabled.fields, Fields::default());
+        assert_eq!(user_enabled.remaining(), Fields::default());
+        let other_port = lease.release(Settings {
+            managed_elsewhere: true,
+            ..Default::default()
+        });
+        assert_eq!(other_port.fields, Fields::default());
+    }
+
+    #[test]
+    fn bypass_handoff_keeps_already_paused_bits_when_retried() {
+        let held = Lease::planned(7897, Fields { lan: 3, vars: 31 });
+        let partial = held.release(Settings {
+            suspended: Fields { lan: 3, vars: 3 },
+            ..Default::default()
+        });
+        let retry = partial.bridge(7897, Fields { lan: 0, vars: 28 });
+        assert_eq!(retry.fields, held.fields);
+        assert_eq!(retry.remaining(), Fields { lan: 0, vars: 28 });
+        let confirmed = retry.release(Settings {
+            suspended: held.fields,
+            ..Default::default()
+        });
+        assert_eq!(confirmed.remaining(), Fields::default());
+        assert_eq!(confirmed.fields, held.fields);
+        let changed = partial.bridge(7898, Fields { lan: 0, vars: 4 });
+        assert_eq!(changed.fields, Fields { lan: 0, vars: 4 });
+    }
+
+    #[test]
+    fn failed_partial_writes_keep_their_retry_bits_and_survive_a_missing_readback() {
+        use std::cell::Cell;
+        struct PartialDesktop(Cell<Settings>);
+        impl Desktop for PartialDesktop {
+            fn settings(&self, _: u16) -> Result<Settings> {
+                Ok(self.0.get())
+            }
+            fn apply(&self, port: u16, fields: Fields, restore: bool) -> Result<()> {
+                assert_eq!(port, 7897);
+                assert!(!restore);
+                let mut state = self.0.get();
+                assert_eq!(fields, state.active);
+                if fields.lan != 0 {
+                    state.suspended.lan = fields.lan;
+                    state.active.lan = 0;
+                    self.0.set(state);
+                    anyhow::bail!("interrupted after LAN write")
+                }
+                state.suspended.vars = fields.vars;
+                state.active.vars = 0;
+                self.0.set(state);
+                Ok(())
+            }
+            fn redirect(&self, _: u16, _: u16, _: Fields) -> Result<()> {
+                unreachable!()
+            }
+            fn wants_proxy(&self) -> bool {
+                true
+            }
+        }
+        let (_, lease) = fixture();
+        let desktop = PartialDesktop(Cell::new(Settings {
+            active: lease.fields,
+            ..Default::default()
+        }));
+        let saved = Cell::new(lease);
+        let save = |entry: &Lease| {
+            saved.set(*entry);
+            Ok(())
+        };
+        let plan = lease.release(desktop.0.get());
+        assert!(plan.pause(&desktop, save).is_err());
+        let retry = saved.get();
+        assert_eq!(retry.remaining(), Fields { lan: 0, vars: 31 });
+        assert_eq!(
+            retry.restore(7897, desktop.0.get()),
+            Fields { lan: 3, vars: 0 }
+        );
+        let result = retry.pause(&desktop, |record| {
+            if record.remaining() == Fields::default() {
+                anyhow::bail!("interrupted before commit")
+            }
+            save(record)
+        });
+        assert!(result.is_err());
+        let recovered = saved.get().release(desktop.0.get());
+        assert_eq!(recovered.remaining(), Fields::default());
+        assert_eq!(recovered.restore(7897, desktop.0.get()), lease.fields);
     }
 }

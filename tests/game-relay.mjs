@@ -147,12 +147,19 @@ export async function gameRelayTest({
       (s) => uu(s) && session(s)?.ports.some((p) => p.port === target),
     );
     assert.equal(uu(state).name, "PUBG");
+    assert.match(uu(state).instance, /^\d+-\d+$/);
+    assert.notEqual(uu(state).instance, session(state).instance);
     assert.deepEqual(uu(state).links, [
-      { network: "tcp", gamePort: secondGame, acceleratorPort: otherPort },
+      {
+        network: "tcp",
+        family: 4,
+        gamePort: secondGame,
+        acceleratorPort: otherPort,
+      },
     ]);
     assert.deepEqual(uu(state).ports, []);
     assert.deepEqual(session(state).links, [
-      { network: "tcp", gamePort, acceleratorPort: relayPort },
+      { network: "tcp", family: 4, gamePort, acceleratorPort: relayPort },
     ]);
     const withGame = {
       ...policy,
@@ -194,6 +201,7 @@ export async function gameRelayTest({
     assert.equal(owned.network, "tcp");
     assert.match(owned.app, /guguai\.exe$/i);
     assert.match(owned.gameApp, /cs2\.exe$/i);
+    assert.equal(owned.gameInstance, session(state).instance);
     assert.equal(owned.chain[0], "DIRECT");
     configure(next);
     state = await until((s) => session(s)?.ports.some((p) => p.port === next));

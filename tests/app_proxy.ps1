@@ -78,6 +78,16 @@ try {
     Assert-ProxyTest ($pfFile.appNames.Count -eq 1 -and !$pfFile.includeChildren -and $pfFile.socks5ProxyEndpoint -eq '127.0.0.1:7897') 'bounded ProxiFyre export'
     $state.port=27340
     $state.bypassPort=0
+    $state | Add-Member -NotePropertyName bypassRequested -NotePropertyValue $true
+    $pendingPlan=Get-ProxyProfile $state
+    Assert-ProxyTest (!$pendingPlan.rules.Count -and !$pendingPlan.environment.Count) 'requested gateway cannot silently use the mixed port'
+    $state.bypassPort=9999
+    $state | Add-Member -NotePropertyName tun -NotePropertyValue $true
+    Assert-ProxyTest (!(Get-ProxyProfile $state).rules.Count) 'TUN pauses gateway-dependent launch'
+    $state.tun=$false
+    Assert-ProxyTest ((Get-ProxyProfile $state).environment.HTTP_PROXY -eq 'http://127.0.0.1:9999') 'verified gateway resumes launch'
+    $state.bypassRequested=$false
+    $state.bypassPort=0
     Save-WinarterProfile $check
     $file=Join-Path $directory 'profiles.json'
     Assert-ProxyTest ((Read-WinarterData $file).environment.HTTPS_PROXY -eq 'http://127.0.0.1:27340') 'atomic port refresh'

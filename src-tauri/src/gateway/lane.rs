@@ -77,6 +77,13 @@ impl Lane {
         ports.push(json!({"name":KEY,"type":"socks","listen":"127.0.0.1",
             "port":self.address.port(),"udp":false,"users":users,"rule":KEY}));
         cfg["sub-rules"][KEY] = Value::Array(rules);
+        for (name, child) in &self.profile.children {
+            ensure!(
+                cfg["sub-rules"].get(name).is_none(),
+                "独立转发子规则名称冲突"
+            );
+            cfg["sub-rules"][name] = Value::Array(child.clone());
+        }
         Ok(())
     }
 

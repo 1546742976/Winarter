@@ -1,6 +1,6 @@
 //! Edge decisions are compiled once per policy, before the first request.
 //! Never grow the user's saved rules from observed traffic or tab contents.
-use super::{basename, Action, Policy, Rule};
+use super::{basename, same_app, Action, Policy, Rule};
 use std::sync::LazyLock;
 
 #[cfg(target_os = "macos")]
@@ -11,7 +11,7 @@ pub(crate) const EXE: &str = "msedge";
 pub(crate) const EXE: &str = "msedge.exe";
 
 pub(crate) fn is_edge(app: &str) -> bool {
-    basename(app).eq_ignore_ascii_case(EXE)
+    same_app(basename(app), EXE)
 }
 
 // Exact label boundaries, including related login, media and asset domains.

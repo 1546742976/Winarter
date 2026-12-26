@@ -28,6 +28,12 @@ pub(crate) struct Hub {
 }
 
 impl Hub {
+    #[cfg(test)]
+    pub(crate) fn routes_direct(&self, app: &str, host: &str, port: u16) -> bool {
+        let current = self.current.read().unwrap();
+        current.as_ref().unwrap().table.route(app, host, port) == Route::Direct
+    }
+
     // Incoming connections never wait for a slow controller poll. An edit
     // swaps the immutable routing table; established streams own their socket.
     pub(crate) fn publish(

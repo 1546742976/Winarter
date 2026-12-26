@@ -89,12 +89,16 @@ export function GameRow({
   const [expanded, setExpanded] = useState(false);
   const preferred = choice ?? rule?.accelerator ?? "";
   const { selected, live, automatic } = gameChoice(game, clients, preferred);
+  const clientLabel = (device: Accelerator) =>
+    clients.some((other) => other !== device && other.name === device.name)
+      ? device.name + " · " + clientPath(device)
+      : device.name;
   const attached = live.length === 1 ? live[0] : undefined;
   const multiple = live.length > 1;
   const isSelected =
     selected && attached && eq(clientPath(selected), clientPath(attached));
   const tag = rule?.gameMode;
-  const labelLive = attached?.name;
+  const labelLive = attached && clientLabel(attached);
   const editGame = () =>
     edit(
       rule && eq(rule.app, game.app)
@@ -222,7 +226,7 @@ export function GameRow({
         accel ? "切换为游戏加速？" : "切换为游戏直连？",
         <>
           <p>
-            {game.name} · {accel ? selected?.name : "直连"}。
+            {game.name} · {accel && selected ? clientLabel(selected) : "直连"}。
             {replace ? "将替换当前「" + label(rule) + "」应用规则。" : ""}
           </p>
           {accel && (
@@ -282,7 +286,7 @@ export function GameRow({
         >
           <option value="">
             {automatic
-              ? "自动 · " + automatic.name
+              ? "自动 · " + clientLabel(automatic)
               : clients.length
                 ? "选择加速器"
                 : "未检测到加速器"}
@@ -292,8 +296,8 @@ export function GameRow({
           )}
           {clients.map((d) => (
             <option key={clientPath(d)} value={clientPath(d)}>
-              {d.name}
-              {d.running ? " · 运行中" : ""}
+              {clientLabel(d)}
+              {!d.launcher ? " · 手动操作" : d.running ? " · 运行中" : ""}
             </option>
           ))}
         </select>
@@ -372,6 +376,12 @@ export function GameRow({
               game={game}
               device={selected}
             />
+          )}
+          {selected && !selected.launcher && (
+            <small className="wrapPath">
+              未确认 {clientPath(selected)}{" "}
+              所属的启动器，请在该加速器中手动启停。
+            </small>
           )}
         </div>
       )}

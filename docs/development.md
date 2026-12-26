@@ -36,7 +36,7 @@ npm run tauri -- dev
 
 `Policy::routes()` 将保存的规则和 `rules/edge.rs` 的静态名单合并，供匹配测试、Clash 订阅脚本、独立直连、游戏端口、扩展保护和 MCP 一起使用。仅自动排序时延后 Edge 应用级直连。对未知域名，子规则用 `PROCESS-NAME` 与 `DOMAIN-REGEX` 组合后返回 `PASS`，让原订阅继续匹配。可对照 [Mihomo 路由规则](https://wiki.metacubex.one/config/rules/) 和 `tests/mihomo.test.mjs` 的回环请求。内置判断不占用户规则序号。
 
-`engine/edge_view.rs` 按进程路径与域名合并联网信息，独立统计已授权 Edge 扩展的临时域名集合。没有活动连接时，仅在能确定唯一安装路径时使用该路径。标签页快照随导航、关闭、撤权与心跳更新，过期后移除。桌面回归使用隔离数据，覆盖子域名、筛选、单独覆盖和撤销。网络出口只取自当前连接。
+`engine/edge_view.rs` 按进程路径与域名合并联网信息，独立统计已授权 Edge 扩展的临时域名集合。原生通信程序从启动它的浏览器进程获取路径并核对浏览器名称。无法确认时只用全局和进程名规则，不能根据某个同名应用的活动连接猜测路径。标签页快照随导航、关闭、撤权与心跳更新，过期后移除。桌面回归使用隔离数据，覆盖子域名、筛选、单独覆盖和撤销。网络出口只取自当前连接。
 
 ## 本机连接诊断
 
@@ -72,6 +72,8 @@ Windows 运行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --exampl
 - 调试构建用临时 `WINARTER_TEST_ROOT` 隔离数据。可执行 `--mcp-status`、`--install-mcp`、`--check-mcp`、`--remove-mcp` 重现设置页操作。正式构建忽略这个测试变量。
 
 ## 隔离测试
+
+完整回归范围见 [0.1.12 修复与测试表](regressions-0.1.12.md)。Windows 调试版编译后可运行 `python tests/worker_recovery.py`。它使用临时订阅、数据目录和回环控制器，模拟接入、编辑和解除时的 24 种中断组合，另查入口顺序、脚本上限、外部变化与历史记录。真实 Mihomo 出口另由 `tests/mihomo.test.mjs` 验证。
 
 运行 `node --test tests/catalog.test.mjs` 验证主域名、托管站点隔离、例外、服务归组和安装日期排序。生成调试版可执行程序后，运行 `node --test tests/mcp.test.mjs`。测试用临时规则库检查可选安装、更新、修复、卸载、MCP 握手、无后台查询、错误消息恢复、批量分类和敏感信息隔离。发版时还会验证 Windows 安装、保留旧连接的升级，以及 macOS 和 Linux 包内的独立连接器。
 

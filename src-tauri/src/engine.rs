@@ -20,6 +20,7 @@ struct TabSnapshot {
     received: Instant,
     hosts: Vec<String>,
     granted: bool,
+    app: String,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -37,6 +38,37 @@ struct Db {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pending_sync: bool,
+}
+// Polling can observe a broken entry indefinitely. Do not keep rewriting a
+// user's subscription when the core repeatedly rejects the same change.
+#[derive(Default)]
+struct ReloadBudget {
+    runtime: Option<std::time::SystemTime>,
+    last: Option<Instant>,
+    attempts: u8,
+}
+impl ReloadBudget {
+    fn take(&mut self, stamp: Option<std::time::SystemTime>, now: Instant) -> Result<bool> {
+        if stamp != self.runtime {
+            *self = Self {
+                runtime: stamp,
+                ..Self::default()
+            };
+        }
+        ensure!(
+            self.attempts < 3,
+            "自动重载已暂停，检查订阅后可点击重新检测"
+        );
+        if self
+            .last
+            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(20))
+        {
+            return Ok(false);
+        }
+        self.attempts += 1;
+        self.last = Some(now);
+        Ok(true)
+    }
 }
 #[derive(Default)]
 pub struct Engine {
@@ -57,6 +89,10 @@ pub struct Engine {
     forward: verge::Forward,
     history: Vec<String>,
     active_ids: HashSet<String>,
+    gateway_ids: HashSet<String>,
+    core_sample: Option<[u64; 2]>,
+    gateway_sample: [u64; 2],
+    recovery_pending: bool,
     history_fault: bool,
     totals: [u64; 2],
     speed: [u64; 2],
@@ -74,7 +110,8 @@ pub struct Engine {
     pub(crate) bypass_port: u16,
     pub(crate) bypass_status: String,
     applied: bool,
-    retry: Option<Instant>,
+    retry: ReloadBudget,
+    recovery_retry: ReloadBudget,
     conflicts: Value,
     last_notice: Option<Instant>,
     notice: u8,
@@ -102,17 +139,55 @@ pub fn matches(r: &Rule, c: &Value) -> bool {
     )
 }
 fn same_site(a: &Rule, b: &Rule) -> bool {
-    a.domain == b.domain && a.app.eq_ignore_ascii_case(&b.app) && a.exact == b.exact
+    a.domain == b.domain && same_app(&a.app, &b.app) && a.exact == b.exact
 }
-fn for_browser(rule: &Rule, exe: &str) -> bool {
-    rule.app.is_empty() || basename(&rule.app).eq_ignore_ascii_case(exe)
+fn for_browser(rule: &Rule, app: &str) -> bool {
+    app_covers(&rule.app, app)
 }
-fn browser_rules(policy: &Policy, exe: &str) -> Vec<Value> {
+fn edit_browser_rule(
+    policy: &Policy,
+    site: &str,
+    app: &str,
+    mut rule: Rule,
+    remove: bool,
+) -> Result<Policy> {
+    ensure!(!site.is_empty(), "无法识别网站");
+    ensure!(
+        rule.domain == site && for_browser(&rule, app),
+        "网站或应用不匹配"
+    );
+    ensure!(rule.action != Action::Block, "不支持的操作");
+    let mut next = policy.clone();
+    if let Some(i) = next.rules.iter().position(|x| x.id == rule.id) {
+        let previous = &next.rules[i];
+        ensure!(
+            previous.domain == site && for_browser(previous, app),
+            "这条规则不属于当前网站或浏览器，请重新打开扩展"
+        );
+        if remove {
+            next.rules.remove(i);
+        } else {
+            next.rules[i] = rule;
+        }
+    } else {
+        ensure!(!remove, "当前网站没有单独的规则");
+        if let Some(existing) = next.rules.iter_mut().find(|x| same_site(x, &rule)) {
+            rule.id = existing.id.clone();
+            *existing = rule;
+        } else {
+            rule.id = Uuid::new_v4().to_string();
+            next.rules.insert(0, rule);
+        }
+    }
+    next.normalize()?;
+    Ok(next)
+}
+fn browser_rules(policy: &Policy, app: &str) -> Vec<Value> {
     // Only website filters belong in the browser. A matching process-only
     // rule stops traversal exactly where it stops in the core.
     policy
         .routes()
-        .filter(|r| for_browser(r, exe))
+        .filter(|r| for_browser(r, app))
         .take_while(|r| !r.domain.is_empty())
         .map(|r| {
             json!({
@@ -139,17 +214,14 @@ impl Engine {
             .take(500)
             .filter_map(|s| domain(&s).ok().filter(|d| !d.is_empty()))
             .collect();
-        let fault = verge::recover(&db.link)
-            .err()
-            .map(|e| e.to_string())
-            .unwrap_or_default();
+        let recovery_pending = verge::has_pending().unwrap_or(true);
         let conflicts = db.policy.conflicts();
         Ok(Self {
             db,
             conflicts,
             history,
             history_fault,
-            fault,
+            recovery_pending,
             ..Self::default()
         })
     }
@@ -176,25 +248,38 @@ impl Engine {
             ensure!(self.tun == Some(false), "请先关闭 Clash 的 TUN 模式");
         }
         let preferences_only = linked == self.db.link.is_some() && self.preferences_only(&p);
+        ensure!(
+            !verge::has_pending()?,
+            "上次操作尚未恢复，请先重新检测 Clash"
+        );
         let mut next = self.db.clone();
         next.policy = p;
         next.rev += 1;
         // The user can click immediately after closing Verge, before the
         // regular poll notices. Only defer before attempting any write.
-        let defer = local_edit
-            && linked
-            && !preferences_only
-            && (!self.online
-                || self
-                    .api
-                    .as_ref()
-                    .is_none_or(|api| api.get("/configs").is_err()));
+        let defer = if local_edit && linked && !preferences_only {
+            let link = self.db.link.as_ref().context("请先接入 Clash")?;
+            verge::verify_link(link)?;
+            // A working controller can still report invalid credentials,
+            // conflicting ownership or an incomplete reload. None is offline.
+            let api = verge::controller()?;
+            match api.get("/configs") {
+                Ok(_) => false,
+                Err(e) if verge::unreachable(&e) => true,
+                Err(e) => return Err(e),
+            }
+        } else {
+            false
+        };
         if defer {
             // Never defer attach/detach, a failed transaction or an automatic
             // retry. Keep the original script intact until ownership is checked
             // against the live profile again.
             ensure!(self.db.link.is_some(), "请先接入 Clash");
             next.policy.validate_link()?;
+            let link = self.db.link.as_ref().context("请先接入 Clash")?;
+            verge::script(&link.original, &next.policy)?;
+            verge::verify_link(link)?;
             next.pending_sync = true;
             storage::save("state.json", &next)?;
             self.alerts.clear();
@@ -202,14 +287,13 @@ impl Engine {
         } else if !preferences_only && (linked || self.db.link.is_some()) {
             let mut staged = next.clone();
             staged.pending_sync = false;
-            let previous = if self.applied {
-                Some(verge::Live {
-                    lines: &self.db.lines,
-                    forward: &self.forward,
-                })
-            } else {
-                None
-            };
+            // An automatic retry can start with applied=false even while the
+            // last committed rows are still live. The generated YAML can lag
+            // behind that state until Verge itself rebuilds the subscription.
+            let previous = self.db.link.as_ref().map(|_| verge::Live {
+                lines: &self.db.lines,
+                forward: &self.forward,
+            });
             let done = verge::apply(
                 &self.db.link,
                 linked.then_some(&next.policy),
@@ -240,7 +324,7 @@ impl Engine {
         }
         self.db = next;
         self.fault.clear();
-        self.retry = None;
+        self.retry = ReloadBudget::default();
         if history_changed {
             self.history.clear();
             self.history_fault = storage::save("history.json", &self.history).is_err();
@@ -263,34 +347,28 @@ impl Engine {
                 .to_string();
             let targets = api.get("/proxies")?;
             self.names = verge::targets(&targets);
-            self.available = verge::usable(&targets, &mut self.failed);
             self.applied = false;
             if let Some(link) = &self.db.link {
-                let cur = verge::current()?;
-                ensure!(
-                    cur.id == link.profile && cur.file == link.file,
-                    "当前为其他订阅，已暂停同步"
-                );
-                ensure!(
-                    std::fs::read_to_string(cur.path)? == link.installed,
-                    "扩展脚本在外部变更，暂停同步"
-                );
-                let live = api.get("/rules")?;
-                let rows = live["rules"].as_array().context("内核没有返回规则")?;
-                let session = rows.first().is_some_and(|v| {
-                    v["proxy"] == verge::SESSION && v["extra"]["disabled"] != true
-                });
-                self.routes.observe(session);
-                let present = if self.db.lines.is_empty() {
-                    rows.iter().any(|v| v["proxy"] == KEY)
-                } else {
-                    session
-                        || rows
-                            .first()
-                            .is_some_and(|v| v["proxy"] == KEY && v["extra"]["disabled"] != true)
-                };
+                if let Err(error) = verge::verify_link(link) {
+                    // Keep the active profile visible, but never import failures
+                    // from a different subscription into the attached profile.
+                    self.available = verge::usable(&targets, &mut HashSet::new());
+                    self.routes.reset();
+                    self.fault = format!("同步暂停 · {error}");
+                    return self.refresh_traffic(api);
+                }
+            } else {
+                self.failed.clear();
+            }
+            self.available = verge::usable(&targets, &mut self.failed);
+            if let Some(link) = &self.db.link {
+                if self.fault.starts_with("同步暂停") {
+                    self.fault.clear()
+                }
+                let entry = verge::Entry::read(api)?;
+                self.routes.observe(entry == verge::Entry::Games);
                 self.applied =
-                    self.mode.eq_ignore_ascii_case("rule") && (present != self.db.lines.is_empty());
+                    self.mode.eq_ignore_ascii_case("rule") && entry.matches(&self.db.lines);
                 let (lines, warnings) = self.db.policy.compile(Some(&self.available))?;
                 self.alerts = warnings;
                 let stamp = runtime_stamp();
@@ -305,54 +383,85 @@ impl Engine {
                 let needs_forward = self.db.policy.bypass_clash
                     && self.tun == Some(false)
                     && (!self.forward.active() || self.forward.verify(self.mixed_port).is_err());
-                if self.db.pending_sync || lines != self.db.lines || changed || needs_forward {
+                // Regenerate a pre-0.1.12 wrapper only if its old built-in
+                // exclusion list could actually change a saved target.
+                let needs_reserved_update = (self.db.policy.default_proxy == "PASS-RULE"
+                    || self
+                        .db
+                        .policy
+                        .rules
+                        .iter()
+                        .any(|r| r.backup == "PASS-RULE" || r.target == "PASS-RULE"))
+                    && !matches!(verge::script(&link.original, &self.db.policy), Ok(expected) if expected == link.installed);
+                if self.db.pending_sync
+                    || lines != self.db.lines
+                    || changed
+                    || needs_forward
+                    || needs_reserved_update
+                {
                     self.applied = false;
                 }
                 if self.applied {
                     self.synced_runtime = stamp;
-                    self.retry = None;
-                } else if self.mode.eq_ignore_ascii_case("rule")
-                    && self.retry.is_none_or(|t| t.elapsed().as_secs() > 20)
-                {
-                    self.retry = Some(Instant::now());
-                    if let Err(e) = self.save_policy(self.db.policy.clone(), true, false) {
-                        self.fault = e.to_string();
-                        self.applied = false
+                    self.retry = ReloadBudget::default();
+                    self.fault.clear();
+                } else if self.mode.eq_ignore_ascii_case("rule") {
+                    match self.retry.take(stamp, Instant::now()) {
+                        Err(e) => self.fault = e.to_string(),
+                        Ok(false) => {}
+                        Ok(true) => {
+                            if let Err(e) = self.save_policy(self.db.policy.clone(), true, false) {
+                                self.fault = e.to_string();
+                                self.applied = false;
+                                self.recovery_pending = verge::has_pending().unwrap_or(true);
+                            }
+                        }
                     }
                 }
             }
         }
+        self.refresh_traffic(api)
+    }
+    fn refresh_traffic(&mut self, api: &Controller) -> Result<()> {
         let raw = api.get("/connections")?;
         self.conns = discovery::connections(&raw);
-        self.record_traffic([number(&raw["downloadTotal"]), number(&raw["uploadTotal"])]);
+        self.record_traffic(Some([
+            number(&raw["downloadTotal"]),
+            number(&raw["uploadTotal"]),
+        ]));
         Ok(())
     }
-    fn record_traffic(&mut self, totals: [u64; 2]) {
+    fn record_traffic(&mut self, sample: Option<[u64; 2]>) {
         #[cfg(windows)]
-        let totals = {
-            let bytes = self.gateway.merge(&mut self.conns);
-            [
-                totals[0].saturating_add(bytes[0]),
-                totals[1].saturating_add(bytes[1]),
-            ]
-        };
+        let gateway = self.gateway.merge(&mut self.conns);
+        #[cfg(not(windows))]
+        let gateway = [0u64; 2];
         let now = Instant::now();
-        if let Some(last) = self.last {
-            let secs = now.duration_since(last).as_secs_f64().max(0.01);
-            for (i, total) in totals.iter().enumerate() {
-                self.speed[i] = (total.saturating_sub(self.totals[i]) as f64 / secs) as u64
-            }
+        let secs = self
+            .last
+            .map(|t| now.duration_since(t).as_secs_f64().max(0.01));
+        for i in 0..2 {
+            let core_delta = sample
+                .zip(self.core_sample)
+                .map_or(0, |(current, last)| current[i].saturating_sub(last[i]));
+            let local_delta = gateway[i].saturating_sub(self.gateway_sample[i]);
+            self.speed[i] = secs.map_or(0, |s| {
+                (core_delta.saturating_add(local_delta) as f64 / s) as u64
+            });
+            self.totals[i] = gateway[i].saturating_add(sample.map_or(0, |x| x[i]));
         }
         self.last = Some(now);
-        self.totals = totals;
-        self.observe_hosts();
+        self.gateway_sample = gateway;
+        self.core_sample = sample;
+        self.observe_hosts(sample.is_some());
     }
-    fn observe_hosts(&mut self) {
-        // A long-lived connection must not re-create a cleared entry on each tick.
-        // Track IDs, never URLs, even while the desktop is closed or recording is paused.
+    fn observe_hosts(&mut self, core_observed: bool) {
+        // A failed core poll contains no evidence that its previous connections
+        // closed. The independent ingress continues to supply fresh IDs.
         let enabled =
             !self.db.policy.history_paused && (self.db.policy.history || self.desktop.is_some());
         let mut current = HashSet::new();
+        let mut local = HashSet::new();
         let mut recent = vec![];
         let mut hosts = HashSet::new();
         for c in &self.conns {
@@ -360,12 +469,21 @@ impl Engine {
             let Some(host) = c["host"].as_str().filter(|s| !s.is_empty()) else {
                 continue;
             };
-            current.insert(id.to_owned());
-            if enabled && !self.active_ids.contains(id) && hosts.insert(host) {
+            let is_new = if c["bypass"] == true {
+                local.insert(id.to_owned());
+                !self.gateway_ids.contains(id)
+            } else {
+                current.insert(id.to_owned());
+                !self.active_ids.contains(id)
+            };
+            if enabled && is_new && hosts.insert(host) {
                 recent.push(host.to_owned());
             }
         }
-        self.active_ids = current;
+        if core_observed {
+            self.active_ids = current;
+        }
+        self.gateway_ids = local;
         if recent.is_empty() {
             return;
         }
@@ -410,7 +528,11 @@ impl Engine {
                 fields.remove("loopback");
             }
         }
-        let derived = games::inherited(&self.db.policy, &self.accelerators, self.mixed_port);
+        let derived = if self.process_off {
+            Default::default()
+        } else {
+            games::inherited(&self.db.policy, &self.accelerators, self.mixed_port)
+        };
         #[cfg(windows)]
         self.gateway.publish(
             self.direct_input().bypass,
@@ -437,7 +559,6 @@ impl Engine {
                         .iter()
                         .any(|r| (r.game_ports || r.accelerator_bypass) && !r.disabled))
             {
-                let empty = Default::default();
                 self.routes.sync(
                     api,
                     link,
@@ -446,7 +567,7 @@ impl Engine {
                         forward: &self.forward,
                     },
                     &self.db.policy,
-                    if self.process_off { &empty } else { &derived },
+                    &derived,
                 );
             }
         }
@@ -467,11 +588,30 @@ impl Engine {
             self.last_refresh = Some(Instant::now());
             self.api = verge::controller().ok();
         }
-        let result = self
-            .api
-            .clone()
-            .context("未检测到可用的本机控制接口")
-            .and_then(|api| self.update(&api, full || !self.online));
+        let result = (|| -> Result<()> {
+            if full {
+                self.recovery_pending = verge::has_pending().unwrap_or(true);
+                if self.recovery_pending {
+                    verge::recover(self.db.link.as_ref(), &self.db.lines, || {
+                        ensure!(
+                            self.recovery_retry.take(runtime_stamp(), Instant::now())?,
+                            "脚本已还原，等待重试确认内核"
+                        );
+                        Ok(())
+                    })?;
+                    self.recovery_pending = false;
+                    self.recovery_retry = ReloadBudget::default();
+                    self.forward = verge::Forward::default();
+                    // The recovery PUT has already restored the committed rows.
+                    // Reapplying the same rows from an older Verge YAML here
+                    // would publish them twice and spuriously bump the revision.
+                    self.synced_runtime = runtime_stamp();
+                }
+            }
+            ensure!(!self.recovery_pending, "上次操作等待内核恢复确认");
+            let api = self.api.clone().context("未检测到可用的本机控制接口")?;
+            self.update(&api, full || !self.online)
+        })();
         match result {
             Ok(()) => {
                 self.online = true;
@@ -489,8 +629,10 @@ impl Engine {
                 // are rebuilt. Never reuse a stale port from the last session.
                 self.routes.reset();
                 self.conns.clear();
-                self.record_traffic([0, 0]);
-                self.fault = format!("连接异常 · {e}");
+                self.record_traffic(None);
+                if !self.recovery_pending || full || self.fault.is_empty() {
+                    self.fault = format!("连接异常 · {e}");
+                }
             }
         }
         self.update_games();
@@ -499,6 +641,7 @@ impl Engine {
             self.db.link.is_some(),
             self.outage(),
             self.exiting,
+            self.db.rev,
         );
         self.notify();
     }
@@ -536,6 +679,7 @@ impl Engine {
             bypass: self.db.policy.bypass_clash
                 && self.db.link.is_some()
                 && !self.exiting
+                && self.tun != Some(true)
                 && (!self.online || self.tun == Some(false)),
             online: self.online,
             applied: self.applied,
@@ -564,7 +708,7 @@ impl Engine {
             .unwrap_or("");
         json!({
             "policy":self.db.policy, "rev":self.db.rev, "linked":self.db.link.is_some(),
-            "pendingSync":self.db.pending_sync,
+            "pendingSync":self.db.pending_sync,"recoveryPending":self.recovery_pending,
             "directStatus":self.direct_status,
             "bypassPort":self.bypass_port,"bypassStatus":self.bypass_status,"tun":self.tun,
             "bypassCount":self.conns.iter().filter(|c|c["bypass"]==true).count(),
@@ -578,6 +722,7 @@ impl Engine {
             "accelerators":self.accelerators, "gameRoutes":if self.applied {self.routes.active.as_slice()}else{&[]},
             "gameError":self.routes.error,
             "gameLibrary":self.game_sample.as_ref().filter(|(t,_)|t.elapsed()<Duration::from_secs(9)).map(|(_,s)|s.games.as_slice()).unwrap_or_default(),
+            "unresolvedGames":self.game_sample.as_ref().filter(|(t,_)|t.elapsed()<Duration::from_secs(9)).map(|(_,s)|s.unresolved.as_slice()).unwrap_or_default(),
             "connections":self.conns.iter().take(1000).collect::<Vec<_>>(),
             "connectionCount":self.conns.len(), "history":self.history, "historyFault":self.history_fault, "tabs":tabs,
             "browsers":self.tabs.len(), "edge":self.edge_view(), "conflicts":self.conflicts
@@ -642,7 +787,7 @@ impl Engine {
                     "rev": self.db.rev, "online":self.online, "applied":self.applied,
                     "linked":self.db.link.is_some(), "processOff":self.process_off,
                     "mixedPort":self.mixed_port, "tun":self.tun,
-                    "bypassPort":self.bypass_port,
+                    "bypassPort":self.bypass_port,"bypassRequested":self.db.policy.bypass_clash,
                 }))
             }
             "state" => {
@@ -655,6 +800,8 @@ impl Engine {
             }
             "refresh" => {
                 self.refresh_needed = true;
+                self.retry = ReloadBudget::default();
+                self.recovery_retry = ReloadBudget::default();
                 self.tick()
             }
             "clearHistory" => {
@@ -708,17 +855,21 @@ impl Engine {
                 if req["fix"] == true {
                     policy.fix()
                 }
-                let conflicts = if self.preferences_only(&policy) {
-                    json!([])
-                } else {
-                    policy.conflicts()
-                };
                 if op == "preview" {
+                    let preferences = self.preferences_only(&policy);
+                    let conflicts = if preferences {
+                        json!([])
+                    } else {
+                        policy.new_conflicts(&self.db.policy)
+                    };
                     return Ok(
-                        json!({"policy":policy,"conflicts":conflicts,"preferences":self.preferences_only(&policy)}),
+                        json!({"policy":policy,"conflicts":conflicts,"preferences":preferences}),
                     );
                 }
-                if op == "save" && req["ignore"] != true && conflicts != json!([]) {
+                if op == "save"
+                    && req["ignore"] != true
+                    && policy.introduces_conflicts(&self.db.policy)
+                {
                     bail!("规则冲突，请先检查顺序")
                 }
                 let linked = match op {
@@ -746,6 +897,9 @@ impl Engine {
                 return Ok(json!(true));
             }
             "shutdown" => {
+                if req["upgrade"] == true {
+                    crate::guard::check_upgrade()?;
+                }
                 if let (Some(api), Some(link)) = (
                     self.api.as_ref().filter(|_| self.online && self.applied),
                     &self.db.link,
@@ -761,7 +915,7 @@ impl Engine {
                 }
                 self.exiting = true;
                 self.close_ui();
-                self.guard = crate::guard::notify(&self.db.policy, false, false, true);
+                self.guard = crate::guard::notify(&self.db.policy, false, false, true, self.db.rev);
                 return Ok(json!(true));
             }
             "extension" => return self.extension(&req),
@@ -786,6 +940,7 @@ impl Engine {
             "brave" => "Brave Browser",
             "vivaldi" => "Vivaldi",
             "safari" => "Safari",
+            "chromium" => "Chromium",
             _ => "Google Chrome",
         };
         #[cfg(not(target_os = "macos"))]
@@ -796,10 +951,19 @@ impl Engine {
             "brave" => "brave.exe",
             "vivaldi" => "vivaldi.exe",
             "safari" => "Safari",
+            #[cfg(target_os = "linux")]
+            "chromium" => "chromium",
             _ => "chrome.exe",
         };
         #[cfg(target_os = "linux")]
         let exe = exe.trim_end_matches(".exe");
+        // Native messaging strips all caller-supplied paths and attaches its
+        // verified parent. A missing or mismatched path permits only global
+        // and process-name rules, never a guess from another installation.
+        let browser_path = req["browserPath"].as_str().filter(|path| {
+            std::path::Path::new(path).is_absolute() && same_app(basename(path), exe)
+        });
+        let app = browser_path.unwrap_or(exe);
         let p = &self.db.policy;
         let site = domain(req["domain"].as_str().unwrap_or_default())?;
         match kind {
@@ -821,16 +985,18 @@ impl Engine {
                             received: Instant::now(),
                             hosts,
                             granted,
+                            app: app.to_owned(),
                         },
                     );
                 }
                 let protect = self.outage() && p.protect;
                 let rules = if protect {
-                    browser_rules(p, exe)
+                    browser_rules(p, app)
                 } else {
                     vec![]
                 };
-                return Ok(json!({"protect":protect,"rules":rules,"exit":self.exiting}));
+                return Ok(json!({"protect":protect,"rules":rules,"exit":self.exiting,
+                    "requestId": req["requestId"].as_u64()}));
             }
             "get" => {}
             "set" | "remove" => {
@@ -842,50 +1008,29 @@ impl Engine {
                     req["rev"].as_u64() == Some(self.db.rev),
                     "规则已变化，请重新打开扩展"
                 );
-                ensure!(!site.is_empty(), "无法识别网站");
-                let mut rule: Rule = serde_json::from_value(req["rule"].clone())?;
-                ensure!(
-                    rule.domain == site && for_browser(&rule, exe),
-                    "网站或应用不匹配"
-                );
-                ensure!(rule.action != Action::Block, "不支持的操作");
-                let mut next = self.db.policy.clone();
-                let selected = next
-                    .rules
-                    .iter()
-                    .position(|x| x.id == rule.id && x.domain == site && for_browser(x, exe));
-                ensure!(
-                    rule.app.is_empty()
-                        || rule.app == exe
-                        || selected.is_some_and(|i| next.rules[i].app == rule.app),
-                    "不能指定其他程序路径"
-                );
-                let index =
-                    selected.or_else(|| next.rules.iter().position(|x| same_site(x, &rule)));
-                if let Some(i) = index {
-                    rule.id = next.rules[i].id.clone();
-                    if kind == "remove" {
-                        next.rules.remove(i);
-                    } else {
-                        next.rules[i] = rule
-                    }
-                } else {
-                    ensure!(kind == "set", "当前网站没有单独的规则");
-                    rule.id = Uuid::new_v4().to_string();
-                    next.rules.insert(0, rule)
+                let next = edit_browser_rule(
+                    p,
+                    &site,
+                    app,
+                    serde_json::from_value(req["rule"].clone())?,
+                    kind == "remove",
+                )?;
+                if req["ignore"] != true && next.introduces_conflicts(p) {
+                    return Ok(
+                        json!({"conflict":true,"error":"出现新的优先级冲突，部分规则会被覆盖。可在桌面端检查顺序。"}),
+                    );
                 }
-                next.normalize()?;
-                ensure!(
-                    next.conflicts() == p.conflicts() || req["ignore"] == true,
-                    "出现优先级冲突，请在桌面端检查"
-                );
                 self.save_policy(next, true, false)?;
                 self.tick();
             }
             _ => bail!("未知扩展请求"),
         }
         ensure!(!site.is_empty(), "仅支持网站页面");
-        let applies = |r: &&Rule| for_browser(r, exe) && r.matches(&r.app, &site);
+        let applies = |r: &&Rule| r.matches(app, &site);
+        let path_limited = browser_path.is_none()
+            && self.db.policy.rules.iter().any(|r| {
+                !r.disabled && r.app.contains(['\\', '/']) && same_app(basename(&r.app), exe)
+            });
         let matching = self.db.policy.routes().find(applies);
         let editable = self
             .db
@@ -896,15 +1041,15 @@ impl Engine {
         let actual: Vec<_> = self
             .conns
             .iter()
-            .filter(|c| {
-                c["host"] == site
-                    && basename(c["app"].as_str().unwrap_or("")).eq_ignore_ascii_case(exe)
-            })
+            .filter(|c| c["host"] == site && same_app(c["app"].as_str().unwrap_or(""), app))
             .map(|c| &c["chain"])
             .take(5)
             .collect();
         Ok(
-            json!({"applied":self.applied,"rev":self.db.rev,"site":site,"exe":exe,"rule":matching,"editable":editable,"targets":self.names,"actual":actual,"defaultProxy":self.db.policy.default_proxy,"warnings":self.alerts.len()}),
+            json!({"applied":self.applied,"rev":self.db.rev,"site":site,"exe":exe,
+                "browserPath":browser_path,"pathLimited":path_limited,"rule":matching,
+                "editable":editable,"targets":self.names,"actual":actual,
+                "defaultProxy":self.db.policy.default_proxy,"warnings":self.alerts.len()}),
         )
     }
 }
@@ -913,6 +1058,69 @@ impl Engine {
 mod tests {
     use super::*;
 
+    #[test]
+    fn desktop_preview_and_save_only_prompt_for_new_shadows() {
+        let mut e = Engine::default();
+        e.db.rev = 7;
+        e.db.policy = serde_json::from_value(json!({"manual":true,"rules":[
+            {"id":"parent","app":"","domain":"example.test","action":"direct"},
+            {"id":"child","app":"","domain":"special.example.test","action":"proxy"}
+        ]}))
+        .unwrap();
+        e.conflicts = e.db.policy.conflicts();
+        let mut next = e.db.policy.clone();
+        let mut unrelated = next.rules[0].clone();
+        unrelated.id = "new".into();
+        unrelated.domain = "unrelated.test".into();
+        next.rules.insert(0, unrelated);
+        let preview =
+            |policy: &Policy, fix: bool| json!({"op":"preview","rev":7,"policy":policy,"fix":fix});
+        assert_eq!(
+            e.handle(preview(&next, false)).unwrap()["conflicts"],
+            json!([])
+        );
+        assert_eq!(
+            e.view()["conflicts"],
+            json!([{"index":1,"by":0,"same":false}])
+        );
+        assert_eq!(next.conflicts(), json!([{"index":2,"by":1,"same":false}]));
+        // Exercise the save gate without writing to the filesystem. Enabling
+        // bypass on an unlinked engine always fails the next validation.
+        let save = |policy: &Policy, rev: u64| {
+            let mut local = policy.clone();
+            local.bypass_clash = true;
+            json!({"op":"save","rev":rev,"policy":local})
+        };
+        assert!(e
+            .handle(save(&next, 7))
+            .unwrap_err()
+            .to_string()
+            .contains("请先接入"));
+        let mut new_child = next.rules[2].clone();
+        new_child.id = "another".into();
+        new_child.domain = "other.example.test".into();
+        next.rules.push(new_child);
+        let warnings = e.handle(preview(&next, false)).unwrap();
+        assert_eq!(
+            warnings["conflicts"],
+            json!([{"index":3,"by":1,"same":false}])
+        );
+        assert!(e
+            .handle(save(&next, 7))
+            .unwrap_err()
+            .to_string()
+            .contains("规则冲突"));
+        assert!(e
+            .handle(save(&next, 6))
+            .unwrap_err()
+            .to_string()
+            .contains("规则已更新"));
+        let fixed = e.handle(preview(&next, true)).unwrap();
+        let policy: Policy = serde_json::from_value(fixed["policy"].clone()).unwrap();
+        assert_eq!(policy.conflicts(), json!([]));
+        assert_eq!(fixed["conflicts"], json!([]));
+        assert_eq!(e.db.rev, 7);
+    }
     #[test]
     fn edge_auto_decision_respects_exceptions_and_keeps_manual_order() {
         let mut e = Engine::default();
@@ -967,15 +1175,23 @@ mod tests {
         assert_eq!(hit["rules"][0]["id"], "edge");
     }
     #[test]
-    fn edge_idle_tab_honors_the_only_known_installation() {
+    fn edge_idle_tab_requires_a_verified_installation() {
         let mut e = Engine::default();
-        let app = format!("/A/{}", edge::EXE);
+        let app = std::env::temp_dir()
+            .join("A")
+            .join(edge::EXE)
+            .display()
+            .to_string();
         e.db.policy = serde_json::from_value(json!({"edgeAuto":true,"rules":[
             {"id":"login","app":app,"domain":"accounts.google.com","action":"direct"}
         ]}))
         .unwrap();
         e.handle(json!({"op":"extension","kind":"sync","browser":"edge:one",
             "tabs":["accounts.google.com"],"tabsAccess":true}))
+            .unwrap();
+        assert_eq!(e.edge_view()["sites"][0]["source"], "automatic");
+        e.handle(json!({"op":"extension","kind":"sync","browser":"edge:one",
+            "browserPath":app,"tabs":["accounts.google.com"],"tabsAccess":true}))
             .unwrap();
         let state = e.edge_view();
         assert_eq!(state["sites"][0]["app"], app);
@@ -984,15 +1200,101 @@ mod tests {
         other.app = format!("/B/{}", edge::EXE);
         other.id = "other".into();
         e.db.policy.rules.push(other);
+        assert_eq!(e.edge_view()["sites"][0]["ruleId"], "login");
+        e.handle(json!({"op":"extension","kind":"sync","browser":"edge:one",
+            "tabs":["accounts.google.com"],"tabsAccess":true}))
+            .unwrap();
         let state = e.edge_view();
         assert_eq!(state["sites"][0]["app"], edge::EXE);
         assert_eq!(state["sites"][0]["source"], "automatic");
     }
     #[test]
+    fn extension_isolates_paths_for_read_edit_delete_traffic_and_outage() {
+        let path = |folder: &str| {
+            std::env::temp_dir()
+                .join(folder)
+                .join(edge::EXE)
+                .display()
+                .to_string()
+        };
+        let (a, b) = (path("A"), path("B"));
+        let mut e = Engine::default();
+        e.db.policy = serde_json::from_value(json!({"manual":true,"protect":true,"rules":[
+            {"id":"a","domain":"test.org","app":a,"action":"proxy"},
+            {"id":"b","domain":"test.org","app":b,"action":"direct"},
+            {"id":"app","domain":"","app":a,"action":"direct"},
+            {"id":"global","domain":"example.org","app":"","action":"proxy"}
+        ]}))
+        .unwrap();
+        e.db.link = Some(Link::default());
+        e.conns = vec![
+            json!({"host":"test.org","app":a,"chain":["Proxy"]}),
+            json!({"host":"test.org","app":b,"chain":["DIRECT"]}),
+        ];
+        let request = |kind: &str, path: &str| {
+            json!({"op":"extension","kind":kind,
+            "domain":"test.org","browser":"edge:one","browserPath":path,
+            "tabs":["test.org"],"tabsAccess":true})
+        };
+        let result = e.handle(request("get", &b)).unwrap();
+        assert_eq!(result["editable"]["id"], "b");
+        assert_eq!(result["rule"]["action"], "direct");
+        assert_eq!(result["actual"], json!([["DIRECT"]]));
+        assert!(!result["pathLimited"].as_bool().unwrap());
+        let result = e.handle(request("sync", &b)).unwrap();
+        assert_eq!(
+            result["rules"],
+            json!([
+                {"domain":"test.org","exact":false,"block":false},
+                {"domain":"example.org","exact":false,"block":true}
+            ])
+        );
+        let state = e.edge_view();
+        let sites = state["sites"].as_array().unwrap();
+        assert_eq!(sites.len(), 2);
+        for row in sites {
+            assert_eq!(row["tab"], row["app"] == b);
+        }
+        assert_eq!(e.handle(request("get", &a)).unwrap()["editable"]["id"], "a");
+        let first = &e.db.policy.rules[0];
+        let mut second = e.db.policy.rules[1].clone();
+        second.action = Action::Proxy;
+        let updated =
+            edit_browser_rule(&e.db.policy, "test.org", &b, second.clone(), false).unwrap();
+        assert_eq!(&updated.rules[0], first);
+        assert_eq!(updated.rules[1], second);
+        let deleted = edit_browser_rule(&updated, "test.org", &b, second, true).unwrap();
+        assert_eq!(&deleted.rules[0], first);
+        assert!(!deleted.rules.iter().any(|r| r.id == "b"));
+        for app in [edge::EXE, &b] {
+            assert!(edit_browser_rule(&updated, "test.org", app, first.clone(), true).is_err());
+            let mut changed_scope = first.clone();
+            changed_scope.app = app.to_owned();
+            assert!(edit_browser_rule(&updated, "test.org", app, changed_scope, false).is_err());
+        }
+        for unknown in ["", "wrong.exe", "/foo/other"] {
+            let result = e.handle(request("get", unknown)).unwrap();
+            assert!(result["editable"].is_null() && result["rule"].is_null());
+            assert_eq!(result["actual"], json!([]));
+            assert_eq!(result["pathLimited"], true);
+            let result = e.handle(request("sync", unknown)).unwrap();
+            assert_eq!(
+                result["rules"],
+                json!([
+                    {"domain":"example.org","exact":false,"block":true}
+                ])
+            );
+        }
+    }
+    #[test]
     fn edge_auto_scans_only_edge_tabs_and_real_edge_network_hosts() {
         let mut e = Engine::default();
         e.db.policy.edge_auto = true;
-        let path = format!("/browser/{}", edge::EXE);
+        let path = std::env::temp_dir()
+            .join("browser")
+            .join(edge::EXE)
+            .display()
+            .to_string();
         e.conns = vec![
             json!({"app":path,"host":"www.douyin.com","chain":["DIRECT"]}),
             json!({"app":path,"host":"www.douyin.com","chain":["DIRECT"]}),
@@ -1014,7 +1316,11 @@ mod tests {
             ("edge:two", json!(["accounts.google.com"])),
             ("chrome:one", json!(["private.example"])),
         ] {
-            e.handle(json!({"op":"extension","kind":"sync","browser":browser,"tabs":tabs,"tabsAccess":true})).unwrap();
+            e.handle(
+                json!({"op":"extension","kind":"sync","browser":browser,"tabs":tabs,
+                "browserPath":path,"tabsAccess":true}),
+            )
+            .unwrap();
         }
         let view = e.handle(json!({"op":"state"})).unwrap();
         let edge = &view["edge"];
@@ -1051,7 +1357,7 @@ mod tests {
         assert_eq!(reply["mixedPort"], 47831);
         assert!(!reply.to_string().contains("private"));
         assert!(e.desktop.is_none());
-        e.observe_hosts();
+        e.observe_hosts(true);
         assert!(e.history.is_empty());
     }
 
@@ -1062,22 +1368,128 @@ mod tests {
             conns: vec![json!({"host":"one.test","id":"1"})],
             ..Default::default()
         };
-        e.observe_hosts();
+        e.observe_hosts(true);
         assert_eq!(e.history, ["one.test"]);
         e.history.clear();
-        e.observe_hosts();
+        e.observe_hosts(true);
         assert!(e.history.is_empty());
         e.db.policy.history_paused = true;
         e.conns.push(json!({"host":"two.test","id":"2"}));
-        e.observe_hosts();
+        e.observe_hosts(true);
         e.db.policy.history_paused = false;
-        e.observe_hosts();
+        e.observe_hosts(true);
         assert!(e.history.is_empty());
         e.conns.push(json!({"host":"one.test","id":"3"}));
-        e.observe_hosts();
+        e.observe_hosts(true);
         assert_eq!(e.history, ["one.test"]);
         e.close_ui();
         assert!(e.history.is_empty());
+    }
+
+    #[test]
+    fn a_failed_poll_does_not_reinsert_history_or_inflate_speed() {
+        let mut e = Engine {
+            desktop: Some(Instant::now()),
+            ..Default::default()
+        };
+        let held = json!({"id":"keep","host":"active.test"});
+        e.conns.push(held.clone());
+        e.record_traffic(Some([2_000_000, 200]));
+        assert_eq!(e.history, ["active.test"]);
+        e.history.clear();
+        e.conns.clear();
+        e.record_traffic(None);
+        e.record_traffic(None);
+        e.conns.push(held);
+        e.record_traffic(Some([2_000_000, 200]));
+        assert_eq!(e.speed, [0, 0]);
+        assert!(e.history.is_empty());
+        e.conns.push(json!({"id":"new","host":"new.test"}));
+        e.record_traffic(Some([2_000_256, 200]));
+        assert_eq!(e.history, ["new.test"]);
+        assert!(e.speed[0] > 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gateway_drops_game_ports_with_process_matching_and_uses_only_fresh_ports() {
+        let mut e = Engine::default();
+        e.db.link = Some(Link::default());
+        e.db.policy = serde_json::from_value(json!({"bypassClash":true,"rules":[
+            {"id":"g","app":"game.exe","domain":"","action":"direct","gamePorts":true},
+            {"id":"d","app":"","domain":"own.test","action":"direct"}
+        ]}))
+        .unwrap();
+        e.db.policy.normalize().unwrap();
+        e.tun = Some(false);
+        let app = r"C:\Booster\relay.exe";
+        for (off, port) in [(false, 3111), (true, 3111), (false, 3112)] {
+            e.process_off = off;
+            let mut report = games::Report::default();
+            report.accelerators.push(Accelerator {
+                app: app.into(),
+                running: true,
+                games: vec![games::Game {
+                    app: r"C:\Game\game.exe".into(),
+                    ports: vec![games::Relay {
+                        network: "tcp",
+                        port,
+                        active: true,
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            e.games_detected(report);
+            e.update_games();
+            for p in [3111, 3112] {
+                assert_eq!(
+                    e.gateway.routes_direct(app, "play.test", p),
+                    !off && p == port
+                );
+            }
+            assert!(e.gateway.routes_direct("other.exe", "own.test", 443));
+            assert!(e.gateway.routes_direct("game.exe", "another.test", 443));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn observed_tun_overrides_a_later_sync_error() {
+        let mut e = Engine::default();
+        e.db.link = Some(Link::default());
+        e.db.policy.bypass_clash = true;
+        for online in [true, false] {
+            e.online = online;
+            e.tun = Some(true);
+            assert!(!e.direct_input().bypass);
+            e.tun = Some(false);
+            assert!(e.direct_input().bypass);
+        }
+    }
+
+    #[test]
+    fn invalid_entry_reloads_are_bounded_per_runtime_even_when_recovering() {
+        let mut b = ReloadBudget::default();
+        let start = Instant::now();
+        let stamp = std::time::SystemTime::UNIX_EPOCH;
+        let mut puts = 0;
+        for i in 0..100 {
+            let result = b.take(Some(stamp), start + Duration::from_secs(i));
+            if i > 40 {
+                assert!(result.is_err());
+            }
+            if result.unwrap_or(false) {
+                puts += 1;
+            }
+        }
+        assert_eq!(puts, 3);
+        assert!(b
+            .take(
+                Some(stamp + Duration::from_secs(1)),
+                start + Duration::from_secs(100)
+            )
+            .unwrap());
     }
 
     #[test]

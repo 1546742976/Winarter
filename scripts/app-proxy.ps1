@@ -152,7 +152,7 @@ function Get-WinarterLink($Listeners, $Processes, [switch]$Interactive) {
             } finally { $response.Dispose() }
             if ($op -eq 'ping' -and $reply.data -eq $true) { return [pscustomobject]@{compatibility=$true} }
             if ($reply.data -and $null -ne $reply.data.applied) {
-                $result = $reply.data | Select-Object online,linked,applied,processOff,rev,mixedPort,tun,bypassPort
+                $result = $reply.data | Select-Object online,linked,applied,processOff,rev,mixedPort,tun,bypassPort,bypassRequested
                 $result.bypassPort = Get-WinarterGateway $Listeners $server[0].OwningProcess $result.bypassPort
                 return $result
             }
@@ -317,6 +317,8 @@ function Get-WinarterCheck([switch]$Interactive) {
     $pf = Get-WinarterPF $port
     $system = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
     $bypassPort = [int]$core.bypassPort
+    $bypassRequested = [bool]($db.policy.bypassClash -or $core.bypassRequested)
+    if ($bypassRequested -and $tun) { $bypassPort = 0 }
     $endpoints = @("127.0.0.1:$port")
     if ($bypassPort -gt 0) { $endpoints += "127.0.0.1:$bypassPort" }
     $urls = @($endpoints | ForEach-Object { "http://$_" })
@@ -341,6 +343,7 @@ function Get-WinarterCheck([switch]$Interactive) {
     $clock = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $state = [pscustomobject]@{
         rev=[long]$db.rev; port=$port; bypassPort=$bypassPort; status=$status; tun=$tun; system=($system.ProxyEnable -eq 1 -and $system.ProxyServer -in $endpoints)
+        bypassRequested=$bypassRequested
         envCount=$envCount; paused=$paused; linked=[bool]$db.link; applied=$applied
         pfInstalled=$pf.installed; pfRunning=$pf.running; pfDriver=$pf.driver
         rows=$rows; autostart=((Get-WinarterStartup) -eq $watchCmd)
@@ -356,6 +359,8 @@ function Get-ProxyEnvironment([int]$Port) {
 }
 function Get-ProxyProfile($State) {
     $ready = $State.status -eq 'ready' -and !$State.paused -and $State.linked -and $State.applied -ne $false
+    # A missing or unverified gateway is not permission to revert to the core.
+    if ($State.bypassRequested -and ($State.bypassPort -le 0 -or $State.tun)) { $ready = $false }
     $ids = @()
     $envs = @{}
     if ($ready) {
@@ -495,6 +500,7 @@ function Start-WinarterApplication([string]$RuleId,[long]$Rev,[string]$ExpectedP
     $app = $r[0].app
     if (!(Test-WinarterPath $app)) { throw '请用完整的本机程序路径设置代理，不能启动代理组件。' }
     if ($state.applied -ne $true -or !$state.linked -or $state.status -ne 'ready' -or $state.paused) { throw '未确认代理可用或用户已暂停，未启动程序。' }
+    if ($state.bypassRequested -and $state.bypassPort -le 0) { throw '独立直连入口尚未就绪，请检查 TUN 和入口状态，未启动程序。' }
     $row = $state.rows | Where-Object { $_.id -ceq $RuleId }
     if ($row.processes -gt 0) { throw '程序已经运行。请先自行退出，再使用代理启动。' }
     if ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
