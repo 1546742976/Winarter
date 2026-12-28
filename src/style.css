@@ -1090,6 +1090,14 @@ dd {
 .setting h3 {
   font-size: 15px;
 }
+.regionRoute {
+  display: block;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.regionRoute strong {
+  color: #eee;
+}
 .setting .flex {
   justify-content: flex-end;
   flex: none;

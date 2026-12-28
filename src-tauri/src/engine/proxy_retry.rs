@@ -1,16 +1,93 @@
-//! A manual retry can refresh Mihomo health, never override a routing decision.
+//! Refresh Mihomo health without overriding a user's routing decision.
 use super::{Action, Engine, Rule};
+use crate::http::Controller;
 use crate::rules::proxy_name;
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     sync::Mutex,
-    thread,
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 // One bounded wave per click. A subscription can contain thousands of proxies.
 const MAX_PROBES: usize = 8;
+
+// Some subscriptions never check individually selected nodes. Supplement
+// their health history with a bounded, asynchronous check. No connection is
+// opened to a user's site, and Guard never waits for any of these probes.
+#[derive(Default)]
+pub(super) struct HealthChecks {
+    pending: Option<JoinHandle<()>>,
+    checked: BTreeMap<String, Instant>,
+    last_wave: Option<Instant>,
+}
+impl HealthChecks {
+    pub(super) fn completed(&mut self) -> bool {
+        if self.pending.as_ref().is_some_and(JoinHandle::is_finished) {
+            if let Some(job) = self.pending.take() {
+                let _ = job.join();
+            }
+            return true;
+        }
+        false
+    }
+    pub(super) fn schedule(&mut self, api: &Controller, watch: &BTreeMap<String, bool>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        let names = self.due(watch, now);
+        if names.is_empty() {
+            return;
+        }
+        let api = api.clone();
+        let work = names.clone();
+        if let Ok(job) = thread::Builder::new().spawn(move || {
+            let _ = probe(&api, &work);
+        }) {
+            self.pending = Some(job);
+            self.last_wave = Some(now);
+            for name in names {
+                self.checked.insert(name, now);
+            }
+        }
+    }
+    fn due(&mut self, watch: &BTreeMap<String, bool>, now: Instant) -> Vec<String> {
+        self.checked.retain(|name, _| watch.contains_key(name));
+        if self
+            .last_wave
+            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(6))
+        {
+            return vec![];
+        }
+        let mut ready = Vec::new();
+        for (name, &failed) in watch {
+            if !failed {
+                self.checked.entry(name.clone()).or_insert(now);
+            }
+            let last = self.checked.get(name).copied();
+            let interval = Duration::from_secs(if failed { 20 } else { 45 });
+            if last.is_none_or(|t| now.duration_since(t) >= interval) {
+                ready.push((last, name));
+            }
+        }
+        ready.sort_unstable();
+        ready.into_iter().take(4).map(|(_, s)| s.clone()).collect()
+    }
+}
+
+fn probe(api: &Controller, names: &[String]) -> Result<()> {
+    thread::scope(|scope| -> Result<()> {
+        for name in names {
+            thread::Builder::new().spawn_scoped(scope, move || {
+                let _ = api.get(&delay_path(name));
+            })?;
+        }
+        Ok(())
+    })
+}
 
 impl Engine {
     pub(super) fn blocked_proxy_rules(&self) -> impl Iterator<Item = &Rule> {
@@ -52,15 +129,7 @@ impl Engine {
         // Keep the engine lock free for Guard heartbeats and direct traffic.
         // Never clear the failure cache or infer recovery from a successful
         // HTTP response. The next full poll must see usable nodes and commit.
-        thread::scope(|scope| -> Result<()> {
-            for name in &names {
-                let api = &api;
-                thread::Builder::new().spawn_scoped(scope, move || {
-                    let _ = api.get(&delay_path(name));
-                })?;
-            }
-            Ok(())
-        })?;
+        probe(&api, &names)?;
         let mut e = lock()?;
         e.refresh_needed = true;
         e.tick();
@@ -107,7 +176,17 @@ fn probe_targets<'a>(
                     queue.push_back(member);
                 }
             }
-        } else if let Some(member) = p["now"].as_str().filter(|s| !s.is_empty()) {
+        } else if let Some(member) = p["fixed"]
+            .as_str()
+            .filter(|s| {
+                matches!(p["type"].as_str(), Some("URLTest" | "Fallback"))
+                    && !s.is_empty()
+                    && p["all"]
+                        .as_array()
+                        .is_some_and(|members| members.iter().any(|m| m == *s))
+            })
+            .or_else(|| p["now"].as_str().filter(|s| !s.is_empty()))
+        {
             if seen.insert(member) {
                 queue.push_back(member);
             }
@@ -198,6 +277,43 @@ mod tests {
             covered.extend(batch);
         }
         assert_eq!(covered.len(), names.len());
+    }
+
+    #[test]
+    fn scheduled_checks_are_paced_bounded_and_rotate() {
+        let mut h = HealthChecks::default();
+        let t = Instant::now();
+        let mut watch = BTreeMap::from([("JP".to_owned(), false)]);
+        assert!(h.due(&watch, t).is_empty());
+        assert!(h.due(&watch, t + Duration::from_secs(44)).is_empty());
+        assert_eq!(h.due(&watch, t + Duration::from_secs(45)), ["JP"]);
+        watch = (0..9).map(|i| (format!("n{i}"), true)).collect();
+        let mut covered = HashSet::new();
+        for i in 0..3 {
+            let now = t + Duration::from_secs(50 + 6 * i);
+            let batch = h.due(&watch, now);
+            assert!(batch.len() <= 4);
+            for n in batch {
+                covered.insert(n.clone());
+                h.checked.insert(n, now);
+            }
+            h.last_wave = Some(now);
+            assert!(h.due(&watch, now + Duration::from_secs(1)).is_empty());
+        }
+        assert_eq!(covered.len(), 9);
+        assert!(h
+            .due(&BTreeMap::new(), t + Duration::from_secs(80))
+            .is_empty());
+        assert!(h.checked.is_empty());
+    }
+
+    #[test]
+    fn manual_retry_checks_the_fixed_failed_node_instead_of_a_foreign_now() {
+        let proxies = json!({"proxies":{
+            "Auto":{"type":"URLTest","fixed":"JP-2","now":"HK-1","all":["JP-2","HK-1"]},
+            "JP-2":{"alive":false},"HK-1":{"alive":false}
+        }});
+        assert_eq!(probe_targets(&proxies, ["Auto"], &HashSet::new()), ["JP-2"]);
     }
 
     #[test]

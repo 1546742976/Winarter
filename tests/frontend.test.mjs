@@ -40,6 +40,7 @@ function appControls(view, store) {
     react: {
       useState: (v) => [typeof v === "function" ? v() : v, () => {}],
       useMemo: (fn) => fn(),
+      useEffect: () => {},
     },
     "./store": { useApp: () => store },
     "./traffic": {
@@ -55,7 +56,9 @@ function appControls(view, store) {
   const root =
     view === "manage"
       ? module.exports.Manage({ sites: false })
-      : module.exports.Dashboard();
+      : view === "settings"
+        ? module.exports.Options({ guard: true })
+        : module.exports.Dashboard();
   function* controls(node) {
     if (Array.isArray(node)) {
       for (const child of node) yield* controls(child);
@@ -66,6 +69,40 @@ function appControls(view, store) {
   }
   return [...controls(root)];
 }
+test("same-region failover is enabled for old policies and toggles without editing rules", () => {
+  let saved;
+  const state = {
+    ...model.blank,
+    online: true,
+    linked: true,
+    applied: true,
+    mode: "rule",
+    blockedProxyRules: 0,
+    regionSwitches: [{ from: "JP 1", to: "JP 2" }],
+  };
+  const controls = (policy) =>
+    appControls("settings", {
+      state: { ...state, policy },
+      save: (p) => {
+        saved = p;
+      },
+    });
+  const button = (policy) =>
+    controls(policy).find((p) => p["aria-label"] === "同地区自动切换");
+  assert.equal(button(state.policy)["aria-pressed"], true);
+  button(state.policy).onClick();
+  assert.equal(saved.sameRegion, false);
+  assert.equal(saved.rules, state.policy.rules);
+  assert.equal(button(saved)["aria-pressed"], false);
+  button(saved).onClick();
+  assert.equal(saved.sameRegion, true);
+  assert.equal(model.proxyRetryLabel(state, ""), "已切换同地区");
+  assert.match(model.proxyRetryMessage(state), /JP 2/);
+  assert.equal(
+    model.proxyRetryLabel({ ...state, blockedProxyRules: 1 }, ""),
+    "1 条阻断",
+  );
+});
 test("proxy recovery uses the dashboard action and never calls the connection closer", () => {
   let retries = 0;
   const live = {

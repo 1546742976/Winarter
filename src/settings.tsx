@@ -26,7 +26,7 @@ function Setting({
   children,
 }: {
   name: string;
-  description: string;
+  description: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -253,8 +253,18 @@ function McpSettings() {
   );
 }
 export function Options({ guard }: { guard: boolean }) {
-  const { state, run, confirm, change, refresh, navigate, save, tell, say } =
-      useApp(),
+  const {
+      state,
+      run,
+      confirm,
+      change,
+      refresh,
+      navigate,
+      save,
+      tell,
+      say,
+      busy,
+    } = useApp(),
     p = state.policy;
   const [proxy, setProxy] = useState(p.defaultProxy);
   const chosenProxy = proxy.trim() || (state.online ? state.suggestion : "");
@@ -390,8 +400,35 @@ export function Options({ guard }: { guard: boolean }) {
             )}
           </Setting>
           <Setting
-            name="指定策略失效"
-            description="优先使用该规则的备用策略，再尝试默认代理。依赖 Clash 上报的可用状态。"
+            name="同地区自动切换"
+            description={
+              <>
+                按节点名称识别地区。首选失效后，优先使用同地区延迟较低的可用节点，首选恢复后自动切回。
+                {state.applied &&
+                  state.regionSwitches?.map(({ from, to }, i) => (
+                    <span className="regionRoute" key={i}>
+                      {from} → <strong>{to}</strong>
+                    </span>
+                  ))}
+              </>
+            }
+          >
+            <button
+              aria-label="同地区自动切换"
+              aria-pressed={p.sameRegion !== false}
+              disabled={busy}
+              onClick={() => save({ ...p, sameRegion: p.sameRegion === false })}
+            >
+              {p.sameRegion === false ? "开启" : "已开启"}
+            </button>
+          </Setting>
+          <Setting
+            name="备用策略"
+            description={
+              p.sameRegion === false
+                ? "首选失效后，先尝试规则的备用策略，再尝试默认代理。"
+                : "无法识别地区或没有可用的同地区节点时，先尝试规则的备用策略，再尝试默认代理。"
+            }
           >
             <button onClick={() => navigate("规则管理")}>检查规则</button>
           </Setting>

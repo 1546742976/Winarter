@@ -20,6 +20,7 @@ export type Policy = {
   appsFirst: boolean;
   edgeAuto?: boolean;
   defaultProxy: string;
+  sameRegion?: boolean;
   lastResort: Action;
   protect: boolean;
   keepDirect?: boolean;
@@ -129,6 +130,7 @@ export type State = {
   suggestion: string;
   processOff: boolean;
   blockedProxyRules?: number | null;
+  regionSwitches?: { from: string; to: string }[];
   warnings: string[];
   fault: string;
   guard: string;
@@ -200,6 +202,7 @@ export function proxyRetryLabel(s: State, error: string) {
   if (!s.linked) return "未接入";
   if (!s.online) return "Clash 离线";
   if (!s.applied || s.blockedProxyRules == null) return "待确认";
+  if (!s.blockedProxyRules && s.regionSwitches?.length) return "已切换同地区";
   return s.blockedProxyRules ? `${s.blockedProxyRules} 条阻断` : "无自动阻断";
 }
 export function proxyRetryMessage(s: State) {
@@ -212,6 +215,8 @@ export function proxyRetryMessage(s: State) {
     return "尚未确认规则已加载，请检查 Clash";
   if (s.blockedProxyRules)
     return `仍有 ${s.blockedProxyRules} 条代理规则被阻断，请检查节点或备用策略`;
+  if (s.regionSwitches?.length)
+    return `正在使用同地区节点 · ${s.regionSwitches[0].to}`;
   if (s.warnings.length) return "当前无自动阻断，部分代理仍在使用备用策略";
   return "代理规则已加载，无自动阻断。可重试刚才失败的请求";
 }

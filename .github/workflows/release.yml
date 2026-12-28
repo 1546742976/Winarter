@@ -64,11 +64,12 @@ jobs:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
           WINARTER_BROWSER_TEST: '1'
           WINARTER_FIREFOX_TEST: '1'
-      - name: Verify authenticated HTTP controller
+      - name: Verify authenticated HTTP controller and automatic regional recovery
         if: ${{ !cancelled() && steps.debug.outcome == 'success' }}
         run: node --test tests/mihomo.test.mjs
         env:
           TEST_HTTP: '1'
+          TEST_REGION_MONITOR: '1'
       - name: Exercise drag and drop in the actual Windows desktop
         if: ${{ !cancelled() && steps.debug.outcome == 'success' }}
         shell: pwsh

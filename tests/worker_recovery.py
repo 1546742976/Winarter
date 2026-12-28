@@ -265,6 +265,46 @@ with demo() as d:
     print("Proxy recovery requires confirmed health, deduplicates targets and retains explicit blocks")
 
 with demo() as d:
+    # A URLTest can keep a failed fixed choice while reporting a healthy
+    # foreign 'now'. An automatic switch must survive a failed commit, leave
+    # manual rules alone and never edit the selected group or user policy.
+    exits = d.server.proxies
+    exits["ProxyA"] = dict(type="URLTest", fixed="JP-2", now="HK-1",
+                           all=["JP-2", "Tokyo-1", "JP-3", "HK-1"], alive=True)
+    for name, ms in [("JP-2", 0), ("Tokyo-1", 56), ("JP-3", 62), ("HK-1", 12)]:
+        exits[name] = dict(type="Socks5", alive=bool(ms), history=[dict(delay=ms)])
+    rules = [rule("a"+str(i), "web"+str(i)+".test", "proxy") for i in range(33)]
+    rules += [rule("manual", "manual.test", "block"), rule("keep", "keep.test")]
+    s = d.seed(rules)
+    assert s["regionSwitches"] == [{"from": "JP-2", "to": "Tokyo-1"}]
+    assert s["applied"] and not s["blockedProxyRules"] and len(s["warnings"]) == 1
+    assert sum(row.endswith(",Tokyo-1") for row in d.server.rows) == 33
+    assert exits["ProxyA"]["fixed"] == "JP-2" and exits["ProxyA"]["now"] == "HK-1"
+    before = read(d.data / "state.json")
+    before_script = d.script.read_bytes()
+    exits["Tokyo-1"]["alive"] = False
+    d.server.reject_once = True
+    failed = d.rpc("refresh")
+    assert failed["fault"] and not failed["applied"] and not failed["regionSwitches"]
+    assert read(d.data / "state.json") == before and d.script.read_bytes() == before_script
+    next_state = d.rpc("refresh")
+    assert next_state["applied"] and next_state["regionSwitches"][0]["to"] == "JP-3"
+    assert sum(row.endswith(",JP-3") for row in d.server.rows) == 33
+    assert d.script.read_bytes() == before_script
+    exits["JP-3"]["alive"] = False
+    protected = d.rpc("refresh")
+    assert protected["blockedProxyRules"] == 33 and not protected["regionSwitches"]
+    assert not any(row.endswith(",HK-1") or row.endswith(",ProxyA") for row in d.server.rows)
+    assert "DOMAIN-SUFFIX,keep.test,DIRECT" in d.server.rows
+    exits["ProxyA"]["now"] = "JP-2"
+    exits["JP-2"].update(alive=True, history=[dict(delay=44)])
+    recovered = d.rpc("refresh")
+    assert not recovered["blockedProxyRules"] and recovered["policy"] == s["policy"]
+    assert sum(row.endswith(",ProxyA") for row in d.server.rows) == 33
+    assert "DOMAIN-SUFFIX,manual.test,REJECT" in d.server.rows
+    print("33 automatic same-region routes passed, including failed apply, rollback, no peers and return")
+
+with demo() as d:
     s = d.seed([rule("a", "saved.test")], history=True)
     assert s["online"] and s["applied"]
     d.server.conns = [

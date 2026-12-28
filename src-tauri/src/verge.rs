@@ -620,6 +620,7 @@ pub struct Applied {
     pub link: Option<Link>,
     pub warnings: Vec<String>,
     pub lines: Vec<String>,
+    pub(crate) regional: crate::region::State,
     pub(crate) forward: Forward,
 }
 // Verge rebuilds its generated YAML on activation. Until then an old entry
@@ -688,6 +689,7 @@ pub(crate) fn apply(
     policy: Option<&Policy>,
     previous: Option<Live<'_>>,
     failed: &mut HashSet<String>,
+    previous_region: &crate::region::State,
     commit: impl FnOnce(&Applied) -> Result<()>,
 ) -> Result<Applied> {
     ensure!(!has_pending()?, "上次接入尚未恢复，暂时无法同步");
@@ -718,9 +720,15 @@ pub(crate) fn apply(
         "请先在 Verge 启用规则模式"
     );
     let proxies = api.get("/proxies")?;
+    let mut regional = crate::region::State::default();
     let (lines, warnings) = if let Some(p) = policy {
         p.validate_link()?;
-        p.compile(Some(&usable(&proxies, failed)))?
+        let available = usable(&proxies, failed);
+        if old.is_some() {
+            regional.clone_from(previous_region);
+        }
+        regional.update(p, &proxies, &available);
+        p.compile_with(Some(&available), &regional.plan)?
     } else {
         (vec![], vec![])
     };
@@ -738,6 +746,7 @@ pub(crate) fn apply(
     let forward = Forward::prepare(policy, &lines, &mode, &base)?;
     let done = Applied {
         forward,
+        regional,
         link,
         warnings,
         lines,

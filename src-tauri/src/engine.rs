@@ -83,6 +83,8 @@ pub struct Engine {
     names: Vec<String>,
     available: HashSet<String>,
     failed: HashSet<String>,
+    regional: crate::region::State,
+    health_checks: proxy_retry::HealthChecks,
     probe_cursor: usize,
     synced_runtime: Option<std::time::SystemTime>,
     alerts: Vec<String>,
@@ -303,6 +305,7 @@ impl Engine {
                 linked.then_some(&next.policy),
                 previous,
                 &mut self.failed,
+                &self.regional,
                 |a: &Applied| {
                     staged.link = a.link.clone();
                     staged.lines = a.lines.clone();
@@ -311,6 +314,7 @@ impl Engine {
             )?;
             next = staged;
             self.forward = done.forward;
+            self.regional = done.regional;
             self.alerts = done.warnings;
             self.applied = linked;
             self.routes.reset();
@@ -373,7 +377,12 @@ impl Engine {
                 self.routes.observe(entry == verge::Entry::Games);
                 self.applied =
                     self.mode.eq_ignore_ascii_case("rule") && entry.matches(&self.db.lines);
-                let (lines, warnings) = self.db.policy.compile(Some(&self.available))?;
+                self.regional
+                    .update(&self.db.policy, &targets, &self.available);
+                let (lines, warnings) = self
+                    .db
+                    .policy
+                    .compile_with(Some(&self.available), &self.regional.plan)?;
                 self.alerts = warnings;
                 let stamp = runtime_stamp();
                 // Verge may rebuild its script with the same entry name but new
@@ -583,6 +592,9 @@ impl Engine {
         self.tick();
     }
     pub fn tick(&mut self) {
+        if self.health_checks.completed() {
+            self.refresh_needed = true;
+        }
         if self.desktop.is_some_and(|t| t.elapsed().as_secs() > 12)
             && crate::broker::single("desktop.lock").is_ok()
         {
@@ -653,6 +665,11 @@ impl Engine {
             self.exiting,
             self.db.rev,
         );
+        if self.applied && !self.db.pending_sync && !self.exiting {
+            if let Some(api) = self.api.as_ref() {
+                self.health_checks.schedule(api, &self.regional.plan.watch);
+            }
+        }
         self.notify();
     }
     fn notify(&mut self) {
@@ -663,6 +680,8 @@ impl Engine {
         } else if self.db.link.is_some() && !self.alerts.is_empty() {
             if self.alerts.iter().any(|w| w.ends_with(" REJECT")) {
                 (2, "代理和备用均不可用，已阻断受影响的规则。")
+            } else if self.regional.plan.switches().next().is_some() {
+                (1, "已切换到同地区可用节点，可在安全保护中查看。")
             } else {
                 (1, "部分代理不可用，已切换到备用策略。")
             }
@@ -729,6 +748,7 @@ impl Engine {
             "targets":self.names, "suggestion":suggestion, "processOff":self.process_off,
             "warnings":self.alerts, "fault":self.fault, "guard":self.guard,
             "blockedProxyRules": self.applied.then(|| self.blocked_proxy_rules().count()),
+            "regionSwitches":self.regional.plan.switches().filter(|_|self.applied).collect::<Vec<_>>(),
             "speed":self.speed, "totals":self.totals,
             "accelerators":self.accelerators, "gameRoutes":if self.applied {self.routes.active.as_slice()}else{&[]},
             "gameError":self.routes.error,
@@ -834,6 +854,7 @@ impl Engine {
                 self.routes.reset();
                 self.applied = false;
                 self.failed.clear();
+                self.regional = Default::default();
                 self.alerts.clear();
                 self.tick();
             }

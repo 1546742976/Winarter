@@ -97,6 +97,7 @@ const policy = {
     ),
   ],
 };
+const autonomous = process.env.TEST_REGION_MONITOR === "1";
 test(
   "Mihomo integration • local HTTP relay, no subscription or internet",
   {
@@ -106,7 +107,7 @@ test(
       ![core, cli, desktop].every(existsSync)
         ? "Build the debug binaries and set MIHOMO to a core executable"
         : false,
-    timeout: process.env.WINARTER_FIREFOX_TEST ? 210000 : 125000,
+    timeout: process.env.WINARTER_FIREFOX_TEST || autonomous ? 240000 : 125000,
   },
   async (t) => {
     assert.ok(existsSync(core), "MIHOMO must name an existing executable");
@@ -120,6 +121,10 @@ test(
       if (req.url === "/hold") {
         res.writeHead(200);
         res.write("waiting");
+        // Keep the stream active across multiple monitor intervals and
+        // verify that the same socket carries new data after each reload.
+        const heartbeat = setInterval(() => res.write("."), 750);
+        res.once("close", () => clearInterval(heartbeat));
         return;
       }
       res.setHeader("Connection", "close");
@@ -148,7 +153,7 @@ test(
     const healthChecks = [];
     const stopped = new Set(),
       alternatives = [];
-    for (const name of ["Preferred", "Backup", "Fallback"]) {
+    for (const name of ["Preferred", "Backup", "Fallback", "JP-01", "Tokyo-02", "HK-01"]) {
       const client = createServer((req, res) => {
         const retry = req.url.endsWith("/generate_204");
         if (retry) healthChecks.push(name);
@@ -961,6 +966,74 @@ test(
           preserved.destroy();
         }
         await health("Preferred", true, "Preferred");
+        // The worker must react to a core-reported outage with no click,
+        // refresh RPC, selector edit or manual probe of the new exit.
+        const regionPolicy = {
+          defaultProxy: "JP-01",
+          rules: [
+            rule("regional", "", "fail.test", "proxy"),
+            rule("untouched", "", "other.test", "direct"),
+            rule("denied", "", "manual.test", "block"),
+          ],
+        };
+        state = await rpc("save", { rev: state.rev, policy: regionPolicy });
+        const saved = state.policy;
+        await check("fail.test", "JP-01");
+        const keep = await hold("other.test");
+        const directSocket = keep.socket;
+        async function waitForRoute(next) {
+          const until = Date.now() + (autonomous ? 75000 : 18000);
+          while (Date.now() < until) {
+            state = await rpc("state");
+            const db = JSON.parse(readFileSync(join(dataDir, "state.json"), "utf8"));
+            if (state.applied && db.lines.includes("DOMAIN-SUFFIX,fail.test," + next)) {
+              assert.ok(db.lines.includes("DOMAIN-SUFFIX,manual.test,REJECT"));
+              assert.equal(keep.destroyed, false);
+              const before = directSocket.bytesRead;
+              for (let i = 0; i < 30 && before === directSocket.bytesRead; i++)
+                await wait(100);
+              assert.equal(keep.socket, directSocket);
+              assert.ok(directSocket.bytesRead > before && !directSocket.destroyed);
+              assert.deepEqual(state.policy, saved);
+              return;
+            }
+            await wait(250);
+          }
+          assert.fail("expected " + next + " " + JSON.stringify([state.warnings, state.fault, healthChecks]));
+        }
+        try {
+          healthChecks.length = 0;
+          stopped.add("JP-01");
+          const path = "/proxies/JP-01/delay?timeout=1100&url=" +
+            encodeURIComponent("http://127.0.0.1:" + target + "/status");
+          if (!autonomous) {
+            const down = await call(path);
+            await down.text();
+            assert.equal(down.ok, false);
+          }
+          await waitForRoute("Tokyo-02");
+          if (autonomous) assert.ok(healthChecks.includes("JP-01"));
+          assert.deepEqual(state.regionSwitches, [{ from: "JP-01", to: "Tokyo-02" }]);
+          assert.ok(healthChecks.includes("Tokyo-02"));
+          assert.ok(!healthChecks.includes("HK-01"));
+          await check("fail.test", "Tokyo-02");
+          await check("other.test", "DIRECT");
+          stopped.delete("JP-01");
+          if (!autonomous) {
+            const up = await call(path);
+            await up.text();
+            assert.ok(up.ok);
+          }
+          await waitForRoute("JP-01");
+          assert.deepEqual(state.regionSwitches, []);
+          await check("fail.test", "JP-01");
+          t.diagnostic("Automatic same-region recovery JP-01 -> Tokyo-02 -> JP-01 preserved a live direct stream" +
+            (autonomous ? " (scheduled checks only)" : ""));
+        } finally {
+          keep.destroy();
+          stopped.delete("JP-01");
+        }
+        state = await rpc("save", { rev: state.rev, policy: failurePolicy });
         if (process.env.WINARTER_BROWSER_TEST) {
           await rpc("save", {
             rev: state.rev,

@@ -61,6 +61,10 @@ pub struct Policy {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub edge_auto: bool,
     pub default_proxy: String,
+    // Old installations opt in without rewriting their saved rules. Store
+    // only an explicit opt-out, even when upgrading through an offline edit.
+    #[serde(skip_serializing_if = "enabled")]
+    pub same_region: bool,
     pub last_resort: Action,
     pub protect: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -70,6 +74,9 @@ pub struct Policy {
     pub history: bool,
     pub history_paused: bool,
 }
+fn enabled(value: &bool) -> bool {
+    *value
+}
 impl Default for Policy {
     fn default() -> Self {
         Self {
@@ -78,6 +85,7 @@ impl Default for Policy {
             apps_first: false,
             edge_auto: false,
             default_proxy: String::new(),
+            same_region: true,
             last_resort: Action::Block,
             protect: true,
             keep_direct: false,
@@ -384,8 +392,16 @@ impl Policy {
         &self,
         available: Option<&HashSet<String>>,
     ) -> Result<(Vec<String>, Vec<String>)> {
+        self.compile_with(available, &Default::default())
+    }
+    pub(crate) fn compile_with(
+        &self,
+        available: Option<&HashSet<String>>,
+        regional: &crate::region::Plan,
+    ) -> Result<(Vec<String>, Vec<String>)> {
         let mut lines = vec![];
         let mut warnings = vec![];
+        let mut announced = HashSet::new();
         let last = match self.last_resort {
             Action::Direct => "DIRECT",
             Action::Follow => "PASS",
@@ -405,9 +421,14 @@ impl Policy {
                     }
                     let candidate = candidates
                         .into_iter()
+                        .filter_map(|name| regional.resolve(name))
                         .find(|s| proxy_name(s) && available.is_none_or(|a| a.contains(*s)))
                         .unwrap_or(last);
-                    if candidate != preferred && r.automatic {
+                    if let Some(switch) = regional.switched(preferred, candidate) {
+                        if switch.from != candidate && announced.insert(preferred) {
+                            warnings.push(format!("同地区切换 · {} → {}", switch.from, candidate));
+                        }
+                    } else if candidate != preferred && r.automatic {
                         if !auto_warning {
                             warnings
                                 .push(format!("Edge 自动分流的默认代理不可用，改用 {candidate}"));
