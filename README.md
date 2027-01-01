@@ -1,5 +1,9 @@
 # Winarter
 
+**维护：ThomasYx**
+
+<!-- ThomasYx -->
+
 用图形界面给应用和网站设置代理、直连或例外规则。Winarter 负责管理规则，实际联网由 **Clash Verge Rev 和 Mihomo** 处理。无需在浏览器和桌面各维护一套规则。
 
 [下载安装包](https://github.com/1546742976/Winarter/releases/latest) · [使用与故障排查](docs/guide.md) · [开发与测试](docs/development.md) · [发布流程](docs/releasing.md)
